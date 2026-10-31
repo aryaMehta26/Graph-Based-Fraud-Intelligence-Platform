@@ -39,6 +39,23 @@ services:
     volumes:
       - neo4j_qa_data:/data
 
+  # Experiment tracking and model registry. Runs, metrics and registered models
+  # persist in ./mlflow (git-ignored). UI: http://localhost:5050
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.16.1
+    container_name: fraud-mlflow
+    restart: unless-stopped
+    ports:
+      - "5050:5000"   # 5000 is taken by AirPlay on macOS
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
+      --serve-artifacts
+      --allowed-hosts "*"
+    volumes:
+      - ./mlflow:/mlflow
+
 volumes:
   neo4j_data:
   neo4j_logs:
