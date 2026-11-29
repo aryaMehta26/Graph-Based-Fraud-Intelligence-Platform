@@ -5,8 +5,9 @@
     python scripts/v3/evaluate.py --investigator stub-always-supported --split val --mlflow
 
 Investigators: rules (variant A), stub-always-supported (the old Gemma behaviour),
-stub-rules-json (a fake model answering with the rules' JSON; exercises parsing and retry).
-Real backends plug in through ModelInvestigator once #46 lands.
+stub-rules-json (a fake model answering with the rules' JSON; exercises parsing and retry),
+backend (a v3 model backend from src/aml/v3/backends.py, e.g. --backend stub,
+--backend openai:http://localhost:8000/v1,model=aml or --backend modal:<url>).
 
 Writes (gitignored):
   artifacts/v3/reports/{name}.jsonl       every verified report
@@ -44,6 +45,11 @@ def make_investigator(args):
         return RulesInvestigator()
     if args.investigator == "stub-always-supported":
         return ModelInvestigator("stub-always-supported", always_supported_stub, backend="stub", model="stub")
+    if args.investigator == "backend":
+        from src.aml.v3.backends import make_backend
+        backend = make_backend(args.backend)
+        return ModelInvestigator(args.name_prefix or backend.name, backend.generate, model=backend.info.model,
+                                 backend=backend.info.name)
     if args.investigator == "stub-rules-json":
         return ModelInvestigator("stub-rules-json", rules_json_stub(args.corrupt_first, args.seed), backend="stub",
                                  model="stub")
@@ -53,7 +59,11 @@ def make_investigator(args):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--investigator", default="rules",
-                    choices=["rules", "stub-always-supported", "stub-rules-json"])
+                    choices=["rules", "stub-always-supported", "stub-rules-json", "backend"])
+    ap.add_argument("--backend", default="stub",
+                    help="with --investigator backend: stub | transformers:<model>[@rev][,adapter=<dir>] | "
+                         "openai:<base_url>,model=<name> | modal:<url>")
+    ap.add_argument("--name-prefix", help="investigator name for backend runs (default: the backend kind)")
     ap.add_argument("--split", default="val")
     ap.add_argument("--sample", type=int, help="evaluate a fixed-seed random sample of cases")
     ap.add_argument("--seed", type=int, default=0)

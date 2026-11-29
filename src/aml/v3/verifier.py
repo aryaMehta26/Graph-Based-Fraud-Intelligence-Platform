@@ -309,7 +309,12 @@ def verify_with_retry(case: CaseV3, generate: Callable[[CaseV3, Optional[str]], 
     attempts, note = [], None
     last_report: Optional[ReportV3] = None
     for n in range(1, max_attempts + 1):
-        raw = generate(case, note)
+        try:
+            raw = generate(case, note)
+        except Exception as exc:  # backend down, timeout, no JSON in the answer: counts as a failed attempt
+            attempts.append({"attempt": n, "parsed": False, "hard": [f"backend error: {type(exc).__name__}: {exc}"]})
+            note = feedback(VerifyResult(["the previous answer was not a single valid JSON object"], []))
+            continue
         try:
             report = ReportV3.from_model_output(case, raw, {**(provenance or {}), "attempt": n})
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
