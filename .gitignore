@@ -78,3 +78,7 @@ Thumbs.db
 # Local Airflow authentication
 airflow/simple_auth_manager_passwords.json
 !data/live/*.parquet
+
+# MLflow tracking store (docker-compose mlflow service)
+/mlflow/
+mlruns/
