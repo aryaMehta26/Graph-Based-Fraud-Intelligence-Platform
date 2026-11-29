@@ -194,8 +194,8 @@ def audit_case(case: CaseV3, store: PointInTimeStore) -> dict[str, Any]:
     future_rows, cited, unresolved = 0, 0, []
     alert_tx = case.alert["tx_id"]
     for item in case.evidence:
-        listed = {x.get("tx_id") for x in item.data.get("recent_transactions", [])} if isinstance(item.data, dict) else set()
-        if listed and listed != set(item.tx_ids):
+        listed = {v for _, k, v in _walk(item.data) if k == "tx_id"}
+        if item.kind != "alert_transaction" and listed != set(item.tx_ids):
             errors.append(f"{item.id}: tx_ids differ from the transactions listed in its data")
         for tx in item.tx_ids:
             cited += 1

@@ -27,6 +27,23 @@ def side(name, d):
             f"{d['self_transfers']} self-transfers, last {d['last_time'] or '-'}")
 
 
+def summarize(data, width=150):
+    """One line of the scalar facts of a retrieved item."""
+    parts = []
+    for k, v in data.items():
+        if k in ("examples", "recent", "top", "last", "last_received", "intermediaries"):
+            continue
+        if isinstance(v, dict):
+            inner = {a: b for a, b in v.items() if not isinstance(b, (list, dict))}
+            parts.append(f"{k}={inner}")
+        elif isinstance(v, list):
+            parts.append(f"{k}={len(v)}")
+        else:
+            parts.append(f"{k}={v}")
+    line = ", ".join(parts)
+    return line if len(line) <= width else line[: width - 3] + "..."
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", type=Path, default=ROOT / "artifacts" / "v3" / "cases")
@@ -52,6 +69,12 @@ def main():
         print(f"  [{e['id']}] {e['kind']}  as of {e['as_of']}  ~{e['tokens']} tokens")
         data = e["data"]
         if e["kind"] == "alert_transaction":
+            continue
+        if e["kind"] not in ("sender_history", "receiver_history"):
+            print("      " + summarize(data))
+            for ex in data.get("examples", [])[:2]:
+                print("        path: " + "  ->  ".join(f"{h['from']}->{h['to']} {h['amount']:,.2f} {h['time'][5:16]}"
+                                                     for h in ex["hops"]))
             continue
         print(f"      first seen {data['first_seen'] or 'never (no history)'}  (data starts {data['history_starts']})")
         print("      " + side("sent", data["sent"]))
