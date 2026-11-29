@@ -12,7 +12,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
-from .schemas import InvestigationCase, InvestigationReport, PATTERNS, RISK_LEVELS
+from .schemas import InvestigationCase, InvestigationReport
 
 REPORT_FIELDS = ("decision", "pattern", "risk_level", "confidence", "evidence", "recommended_actions", "summary")
 
