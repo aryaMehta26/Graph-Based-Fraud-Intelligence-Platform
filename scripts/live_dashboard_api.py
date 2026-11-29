@@ -1,9 +1,12 @@
 """Small read-only/live bridge for the React DATA 298B dashboard.
 
 The prediction endpoint replays the first transactions of the clean test period
-(data/live/replay_v2_leakfree.parquet) and scores them with the champion XGBoost
+(data/live/replay_v2_leakfree.parquet) and scores them with the deployed pattern-feature XGBoost (M4)
 model (leak-free pattern features). The review and HIGH thresholds were chosen on
-the validation period and are read from data/live/live_model.json. The
+the validation period and are read from data/live/live_model.json. Network
+neighborhoods and the Gemma case window are point in time: they come from
+data/live/history_v2_leakfree.parquet (Sep 1 onwards) filtered to the alert's
+timestamp, so nothing after the alert is shown or sent to Gemma. The
 investigation endpoint loads the existing Gemma adapter lazily and is only
 enabled when DATA298B_LIVE_GEMMA=1.
 """
@@ -20,8 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,10 +33,8 @@ if str(ROOT) not in sys.path:
 DATA_PATH = Path(os.getenv("DATA298B_LIVE_DATA", str(ROOT / "data/live/replay_v2_leakfree.parquet")))
 MODEL_PATH = Path(os.getenv("DATA298B_LIVE_MODEL", str(ROOT / "data/live/xgboost_v2_leakfree.json")))
 META_PATH = Path(os.getenv("DATA298B_LIVE_META", str(ROOT / "data/live/live_model.json")))
-# Network neighborhoods come from the full test-period Parquet when it is linked
-# (it covers the same Sep 15-16 period); otherwise from the replay window itself.
-_full_test = ROOT / "data/processed/test_graph_enriched.parquet"
-GRAPH_DATA_PATH = Path(os.getenv("DATA298B_LIVE_GRAPH_DATA", str(_full_test if _full_test.exists() else DATA_PATH)))
+HISTORY_PATH = Path(os.getenv("DATA298B_LIVE_HISTORY", str(ROOT / "data/live/history_v2_leakfree.parquet")))
+CALIBRATION_PATH = Path(os.getenv("DATA298B_LIVE_CALIBRATION", str(ROOT / "data/live/calibration_v2_leakfree.json")))
 PORT = int(os.getenv("DATA298B_LIVE_API_PORT", "8765"))
 MODEL_ID = os.getenv("DATA298B_GEMMA_MODEL_ID", "google/gemma-4-31B")
 ADAPTER_DIR = os.getenv("DATA298B_GEMMA_ADAPTER_DIR", "")
@@ -43,14 +44,22 @@ META = json.loads(META_PATH.read_text()) if META_PATH.exists() else {}
 FEATURES = META.get("features", [])
 REVIEW_THRESHOLD = float(META.get("review_threshold", 0.5))
 HIGH_THRESHOLD = float(META.get("high_threshold", 0.9))
+# Isotonic map fitted on validation: the raw score (trained with scale_pos_weight 10) overstates the
+# laundering probability. Thresholds stay on the raw score; the calibrated value is shown as confidence.
+CALIBRATION = json.loads(CALIBRATION_PATH.read_text()) if CALIBRATION_PATH.exists() else {}
 LABEL = "Is Laundering"
-DISPLAY_COLUMNS = ["Timestamp", "src_acct", "dst_acct", "Amount Paid", "Payment Format"]
+DISPLAY_COLUMNS = ["Timestamp", "src_acct", "dst_acct", "Amount Paid", "Payment Currency", "Payment Format"]
+CASE_HISTORY_ROWS = 24  # prior transactions sent to Gemma besides the alert itself
+TOTAL_ACCOUNTS = 1758573
 
 _lock = threading.Lock()
 _cursor = 0
 _rows: list[dict] = []
 _rows_by_account: dict[str, list[int]] = {}
-_graph_cache: dict[str, dict] = {}
+_graph_cache: dict[tuple, dict] = {}
+_history: pd.DataFrame | None = None
+_history_by_account: dict[str, list[int]] = {}
+_history_complete: set[str] = set()
 _model = None
 _gemma_backend = None
 
@@ -76,6 +85,7 @@ def _load_replay_rows(limit: int = int(os.getenv("DATA298B_LIVE_ROWS", "200000")
 
     # amount_bucket is stored pre-encoded with the training-time codes.
     probabilities = _model.predict(xgb.DMatrix(batch[FEATURES].to_numpy("float32"), feature_names=FEATURES))
+    calibrated = np.interp(probabilities, CALIBRATION["x"], CALIBRATION["y"]) if CALIBRATION else [None] * len(batch)
     stamps = batch["Timestamp"].astype(str).str.replace(":", "").str.replace(" ", "T")
     display = batch[DISPLAY_COLUMNS].assign(Timestamp=batch["Timestamp"].map(lambda t: t.isoformat()))
     for index, (row, stamp, label) in enumerate(zip(display.to_dict("records"), stamps, batch[LABEL])):
@@ -85,6 +95,7 @@ def _load_replay_rows(limit: int = int(os.getenv("DATA298B_LIVE_ROWS", "200000")
             "case_id": f"live-{index}-{stamp}",
             "xgboost_score": probability,
             "fraud_probability": probability,
+            "calibrated_probability": None if calibrated[index] is None else float(calibrated[index]),
             "risk_level": "HIGH" if probability >= HIGH_THRESHOLD else "MEDIUM" if probability >= REVIEW_THRESHOLD else "LOW",
             "prediction": "SUSPICIOUS" if probability >= REVIEW_THRESHOLD else "LEGITIMATE",
             "review_threshold": REVIEW_THRESHOLD,
@@ -130,46 +141,90 @@ def _alerts(limit: int) -> list[dict]:
     return flagged[: max(1, min(limit, 500))]
 
 
-def _graph_neighborhood(account_id: str, limit: int = 100) -> dict:
-    """Return a bounded read-only neighborhood from the replay Parquet.
+def _load_history() -> None:
+    global _history
+    if _history is not None:
+        return
+    if not HISTORY_PATH.exists():
+        _history = pd.DataFrame(columns=DISPLAY_COLUMNS)
+        return
+    _history = pd.read_parquet(HISTORY_PATH)
+    for column in ("src_acct", "dst_acct"):
+        for account_id, index in _history.groupby(column).indices.items():
+            _history_by_account.setdefault(str(account_id), []).extend(index.tolist())
+    for account_id, indices in _history_by_account.items():
+        _history_by_account[account_id] = sorted(set(indices))  # a self-transfer matches both columns
+    info_path = HISTORY_PATH.with_suffix(".json")
+    if info_path.exists():
+        _history_complete.update(json.loads(info_path.read_text()).get("alert_accounts", []))
 
-    This keeps the React Network page on the same live API port. It uses only
-    transaction rows from the configured replay source and never reads labels.
+
+def _account_history(account_id: str, as_of) -> tuple[list[dict], str, bool]:
+    """Transactions of one account dated at or before `as_of`, oldest first.
+
+    Returns (rows, source, complete). Accounts in the history bundle come from it; any other
+    account falls back to the replay window. `complete` is False when the bundle keeps only the
+    most recent transactions of a counterparty, so its degree counts are a lower bound.
     """
-    account_id = str(account_id)
-    if account_id in _graph_cache:
-        return _graph_cache[account_id]
-    if not GRAPH_DATA_PATH.exists():
-        raise FileNotFoundError(f"Graph source not found: {GRAPH_DATA_PATH}")
-    columns = ["Timestamp", "src_acct", "dst_acct", "Amount Paid", "Payment Format"]
-    edges: list[dict] = []
-    parquet = pq.ParquetFile(GRAPH_DATA_PATH)
-    for batch in parquet.iter_batches(batch_size=20000, columns=columns):
-        frame = batch.to_pandas()
-        matched = frame[(frame["src_acct"].astype(str) == account_id) | (frame["dst_acct"].astype(str) == account_id)]
-        for _, row in matched.head(max(1, min(limit, 200))).iterrows():
-            edges.append({
-                "src_acct": str(row["src_acct"]),
-                "dst_acct": str(row["dst_acct"]),
-                "timestamp": _jsonable(row["Timestamp"]),
-                "amount": _jsonable(row["Amount Paid"]),
-                "payment_format": _jsonable(row["Payment Format"]),
-            })
-        if len(edges) >= limit:
-            break
-    out_degree = sum(edge["src_acct"] == account_id for edge in edges)
-    in_degree = sum(edge["dst_acct"] == account_id for edge in edges)
-    account = {
+    _load_history()
+    cutoff = pd.Timestamp(as_of) if as_of else None
+    if account_id in _history_by_account:
+        frame = _history.iloc[_history_by_account[account_id]]
+        if cutoff is not None:
+            frame = frame[frame["Timestamp"] <= cutoff]
+        rows = [{key: _jsonable(value) for key, value in row.items()} for row in frame[DISPLAY_COLUMNS].to_dict("records")]
+        return rows, "point-in-time history (Sep 1 to alert time)", account_id in _history_complete
+    _load_replay_rows()
+    rows = []
+    for i in _rows_by_account.get(account_id, []):
+        row = _rows[i]
+        if cutoff is None or pd.Timestamp(row["Timestamp"]) <= cutoff:
+            rows.append({key: row.get(key) for key in DISPLAY_COLUMNS})
+    return rows, "replay window (Sep 15 01:24 onwards)", False
+
+
+def _degree_stats(account_id: str, rows: list[dict], complete: bool) -> dict:
+    out_rows = [row for row in rows if str(row["src_acct"]) == account_id]
+    in_rows = [row for row in rows if str(row["dst_acct"]) == account_id]
+    counterparties = {str(row["dst_acct"]) for row in out_rows} | {str(row["src_acct"]) for row in in_rows}
+    counterparties.discard(account_id)
+    return {
         "account_id": account_id,
-        "out_degree": out_degree,
-        "in_degree": in_degree,
-        "total_degree": out_degree + in_degree,
-        "degree_centrality": (out_degree + in_degree) / max(1758573 - 1, 1),
+        "out_degree": len(out_rows),
+        "in_degree": len(in_rows),
+        "total_degree": len(out_rows) + len(in_rows),
+        "unique_counterparties": len(counterparties),
+        "unique_receivers": len({str(row["dst_acct"]) for row in out_rows} - {account_id}),
+        "unique_senders": len({str(row["src_acct"]) for row in in_rows} - {account_id}),
+        "first_seen": rows[0]["Timestamp"] if rows else None,
+        "degree_centrality": (len(out_rows) + len(in_rows)) / max(TOTAL_ACCOUNTS - 1, 1),
+        "history_complete": complete,
         "community_id": "Unavailable",
         "community_size": 0,
     }
-    payload = {"account": account, "edges": edges, "source": f"test-period Parquet ({GRAPH_DATA_PATH.name})"}
-    _graph_cache[account_id] = payload
+
+
+def _graph_neighborhood(account_id: str, limit: int = 100, as_of: str | None = None) -> dict:
+    """Point-in-time neighborhood of one account: its transactions dated at or before `as_of`.
+
+    Degrees count every such transaction; the edge list is the most recent `limit` of them.
+    Labels are never read.
+    """
+    account_id = str(account_id)
+    key = (account_id, limit, as_of)
+    if key in _graph_cache:
+        return _graph_cache[key]
+    rows, source, complete = _account_history(account_id, as_of)
+    edges = [{
+        "src_acct": str(row["src_acct"]),
+        "dst_acct": str(row["dst_acct"]),
+        "timestamp": row["Timestamp"],
+        "amount": row["Amount Paid"],
+        "currency": row["Payment Currency"],
+        "payment_format": row["Payment Format"],
+    } for row in reversed(rows[-max(1, min(limit, 200)):])]
+    payload = {"account": _degree_stats(account_id, rows, complete), "edges": edges, "source": source, "as_of": as_of}
+    _graph_cache[key] = payload
     return payload
 
 
@@ -187,28 +242,19 @@ def _build_live_case_context(context: dict) -> dict:
     for key in ("src_acct", "dst_acct"):
         if selected.get(key) is not None:
             account_ids.add(str(selected[key]))
-    cutoff = pd.to_datetime(selected.get("Timestamp"), errors="coerce")
-    candidates = []
-    indices = sorted({i for account_id in account_ids for i in _rows_by_account.get(account_id, [])})
-    for row in (_rows[i] for i in indices):
-        row_src = str(row.get("src_acct"))
-        row_dst = str(row.get("dst_acct"))
-        row_time = pd.to_datetime(row.get("Timestamp"), errors="coerce")
-        if pd.notna(cutoff) and pd.notna(row_time) and row_time > cutoff:
-            continue
-        if row_src not in account_ids and row_dst not in account_ids:
-            continue
-        candidates.append({key: row.get(key) for key in DISPLAY_COLUMNS})
-    # Keep the prompt close to the trained case format while still giving Gemma
-    # historical context beyond the selected alert.
-    candidates = candidates[-7:]
+    cutoff = selected.get("Timestamp")
+    # Prior transactions of the alert's sender and receiver from Sep 1 up to the alert time,
+    # most recent first, bounded so the prompt stays near the trained case size.
+    by_key, sources = {}, set()
+    for account_id in sorted(account_ids):
+        rows, source, _ = _account_history(account_id, cutoff)
+        sources.add(source)
+        for row in rows:
+            by_key[tuple(row.get(key) for key in DISPLAY_COLUMNS)] = row
     selected_key = tuple(selected.get(key) for key in DISPLAY_COLUMNS)
-    case_transactions = [selected]
-    for row in candidates:
-        row_key = tuple(row.get(key) for key in DISPLAY_COLUMNS)
-        if row_key != selected_key:
-            case_transactions.append(row)
-    case_transactions = case_transactions[:25]
+    by_key.pop(selected_key, None)
+    prior = sorted(by_key.values(), key=lambda row: str(row["Timestamp"]))[-CASE_HISTORY_ROWS:]
+    case_transactions = [selected] + prior[::-1]
     case_accounts = set(account_ids)
     for row in case_transactions:
         case_accounts.update({str(row.get("src_acct")), str(row.get("dst_acct"))})
@@ -216,14 +262,25 @@ def _build_live_case_context(context: dict) -> dict:
     enriched["transactions"] = case_transactions
     enriched["accounts"] = [{"account_id": account_id} for account_id in sorted(case_accounts)]
     graph_stats = dict(context.get("graph_stats") or {})
+    # Degree facts are recomputed here at the alert time so they never include later activity,
+    # whatever the browser sent.
+    sender = str(selected.get("src_acct"))
+    sender_rows, _, complete = _account_history(sender, cutoff)
+    graph_stats.update({key: value for key, value in _degree_stats(sender, sender_rows, complete).items()
+                        if key not in ("account_id", "community_id", "community_size")})
     graph_stats.update({
         "case_window_transactions": len(case_transactions),
         "case_window_accounts": len(case_accounts),
         "case_window_cutoff": _jsonable(selected.get("Timestamp")),
-        "case_window_source": "prior replay transactions involving selected accounts",
+        "case_window_source": " + ".join(sorted(sources)),
     })
     enriched["graph_stats"] = graph_stats
-    evidence = list(enriched.get("retrieved_evidence") or [])
+    evidence = [item for item in (enriched.get("retrieved_evidence") or []) if not str(item).startswith("Graph context:")]
+    evidence.append(
+        f"Graph context at alert time: account {sender} has {graph_stats['out_degree']} outgoing transaction(s) to "
+        f"{graph_stats['unique_receivers']} receiver(s) and {graph_stats['in_degree']} incoming from "
+        f"{graph_stats['unique_senders']} sender(s) since {graph_stats['first_seen']}."
+    )
     evidence.append(
         f"Case window contains {len(case_transactions)} transaction(s) and {len(case_accounts)} account(s) at or before the selected alert timestamp."
     )
@@ -336,8 +393,13 @@ def _run_gemma(payload: dict) -> dict:
     trace = agent.investigate(case, **investigate_kwargs)
     report, report_source = _recover_report_from_raw_response(trace)
     graph = context.get("graph_stats") if isinstance(context.get("graph_stats"), dict) else {}
-    score = float(context.get("xgboost_score", context.get("fraud_probability", graph.get("xgboost_score", 0))) or 0)
     transactions = context.get("transactions") if isinstance(context.get("transactions"), list) else []
+    selected = transactions[0] if transactions and isinstance(transactions[0], dict) else {}
+    score = float(context.get("xgboost_score", context.get("fraud_probability", graph.get("xgboost_score", selected.get("xgboost_score", 0)))) or 0)
+    calibrated = selected.get("calibrated_probability")
+    if calibrated is None and CALIBRATION:
+        calibrated = float(np.interp(score, CALIBRATION["x"], CALIBRATION["y"]))
+    score_text = f"a fraud score of {score:.3f}" + (f" (calibrated laundering probability {float(calibrated):.0%})" if calibrated is not None else "")
     accounts = context.get("accounts") if isinstance(context.get("accounts"), list) else []
     report_is_valid = report_source in {"raw_model_json", "raw_model_partial"}
     pattern = str(report.get("pattern") or "EMERGING_UNKNOWN")
@@ -349,7 +411,7 @@ def _run_gemma(payload: dict) -> dict:
             f"Gemma classified the grounded case as {pattern} with {risk} risk "
             f"using {len(transactions)} observed transaction(s), {len(accounts)} account(s), and the retrieved graph context. "
             "The pattern is an investigation hypothesis that should be corroborated in the linked network view; "
-            "a small replay window is not, by itself, proof of coordinated fraud."
+            "activity before the alert is not, by itself, proof of coordinated fraud."
         )
     else:
         rationale = (
@@ -359,47 +421,57 @@ def _run_gemma(payload: dict) -> dict:
             "Review the transaction window and network evidence before making a disposition."
         )
     report["rationale"] = rationale
-    out_degree = int(graph.get("out_degree", 0) or 0)
-    in_degree = int(graph.get("in_degree", 0) or 0)
-    if pattern == "FAN_OUT" and out_degree >= 3 and out_degree > in_degree:
+    # Fan-out / fan-in is about distinct counterparties before the alert, not transaction counts
+    # (repeated payments from one sender are not a fan-in).
+    receivers = int(graph.get("unique_receivers", graph.get("out_degree", 0)) or 0)
+    senders = int(graph.get("unique_senders", graph.get("in_degree", 0)) or 0)
+    structural_check = "insufficient"
+    if pattern == "FAN_OUT" and receivers >= 3 and receivers > senders:
+        structural_check = "supports"
         structural_reason = (
-            f"The selected account has {out_degree} outgoing versus {in_degree} incoming connections, "
+            f"Before the alert the sender paid {receivers} distinct receivers and was paid by {senders} distinct sender(s), "
             "so funds are moving outward to multiple counterparties; this supports Gemma's FAN_OUT hypothesis."
         )
-    elif pattern == "FAN_IN" and in_degree >= 3 and in_degree > out_degree:
+    elif pattern == "FAN_IN" and senders >= 3 and senders > receivers:
+        structural_check = "supports"
         structural_reason = (
-            f"The selected account has {in_degree} incoming versus {out_degree} outgoing connections, "
+            f"Before the alert the sender was paid by {senders} distinct senders and paid {receivers} distinct receiver(s), "
             "so funds are concentrating into one account; this supports Gemma's FAN_IN hypothesis."
         )
-    elif pattern == "FAN_OUT" and in_degree > out_degree:
+    elif pattern == "FAN_OUT" and senders > receivers:
+        structural_check = "contradicts"
         structural_reason = (
-            f"The selected account has {in_degree} incoming versus {out_degree} outgoing connections, "
+            f"Before the alert the sender was paid by {senders} distinct senders but paid only {receivers} distinct receiver(s), "
             "which is more consistent with inbound concentration than FAN_OUT; the graph evidence does not support Gemma's FAN_OUT prediction."
         )
-    elif pattern == "FAN_IN" and out_degree > in_degree:
+    elif pattern == "FAN_IN" and receivers > senders:
+        structural_check = "contradicts"
         structural_reason = (
-            f"The selected account has {out_degree} outgoing versus {in_degree} incoming connections, "
+            f"Before the alert the sender paid {receivers} distinct receivers but was paid by only {senders} distinct sender(s), "
             "which is more consistent with outward distribution than FAN_IN; the graph evidence does not support Gemma's FAN_IN prediction."
         )
     else:
         structural_reason = (
-            f"The selected account has {out_degree} outgoing and {in_degree} incoming connections; "
+            f"Before the alert the sender paid {receivers} distinct receiver(s) and was paid by {senders} distinct sender(s); "
             f"the available topology is not sufficient to confirm Gemma's {pattern} prediction."
         )
     if report_is_valid:
         rationale_points = [
-            f"XGBoost escalated the alert with a fraud score of {score:.3f}, above the {REVIEW_THRESHOLD:.3f} review threshold.",
+            f"XGBoost escalated the alert with {score_text}, above the {REVIEW_THRESHOLD:.3f} review threshold.",
             structural_reason,
             f"Gemma classified the grounded case as {pattern} with {risk} risk using {len(transactions)} transaction(s) across {len(accounts)} account(s).",
             "This is an investigation hypothesis, not proof of fraud; corroborate it in the network view and transaction history.",
         ]
     else:
         rationale_points = [
-            f"XGBoost escalated the alert with a fraud score of {score:.3f}, above the {REVIEW_THRESHOLD:.3f} review threshold.",
+            f"XGBoost escalated the alert with {score_text}, above the {REVIEW_THRESHOLD:.3f} review threshold.",
             structural_reason.replace(f"Gemma's {pattern} prediction", "a specific Gemma pattern prediction"),
             f"The grounded live window contains {len(transactions)} transaction(s) across {len(accounts)} account(s); inspect the linked network and transaction history.",
             "Gemma did not return a valid structured report for this request, so its pattern and confidence are unavailable.",
         ]
+    report["rationale_points"] = rationale_points
+    report["structural_check"] = structural_check if report_is_valid else "unavailable"
+    report["calibrated_probability"] = calibrated
     return {
         "report": report,
         "latency_seconds": trace.get("latency_seconds", 0),
@@ -460,13 +532,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send({"error": str(exc)}, 500)
             return
         if parsed.path == "/api/live/model":
-            self._send(META)
+            self._send({**META, "calibration": {k: v for k, v in CALIBRATION.items() if k not in ("x", "y")}})
             return
         if parsed.path.startswith("/api/graph/"):
             try:
                 account_id = parsed.path.rsplit("/", 1)[-1]
-                limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
-                self._send(_graph_neighborhood(account_id, limit))
+                query = parse_qs(parsed.query)
+                limit = int(query.get("limit", ["100"])[0])
+                self._send(_graph_neighborhood(account_id, limit, query.get("as_of", [None])[0]))
             except Exception as exc:
                 self._send({"error": str(exc)}, 500)
             return
@@ -489,8 +562,10 @@ def main():
     print(f"Live dashboard API listening on 0.0.0.0:{PORT}", flush=True)
     print(f"Replay source: {DATA_PATH}", flush=True)
     print(f"Model: {MODEL_PATH.name}  review threshold {REVIEW_THRESHOLD:.4f}  HIGH threshold {HIGH_THRESHOLD:.4f}", flush=True)
-    print(f"Network source: {GRAPH_DATA_PATH}", flush=True)
+    print(f"Calibration: {CALIBRATION_PATH.name if CALIBRATION else 'missing (confidence shows the raw score)'}", flush=True)
     _load_replay_rows()  # score the replay window once at startup so the first request is instant
+    _load_history()
+    print(f"Network and case history: {HISTORY_PATH} ({len(_history):,} rows, point in time)", flush=True)
     print(f"Replay rows scored: {len(_rows):,} ({sum(row['investigatable'] for row in _rows):,} alerts)", flush=True)
     print(f"Live Gemma enabled: {LIVE_GEMMA}", flush=True)
     server.serve_forever()

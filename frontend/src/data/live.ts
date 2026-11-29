@@ -66,8 +66,10 @@ export function getLiveAlerts(limit = 100) {
   return request<{ items: LivePrediction[]; review_threshold: number }>(`/api/live/alerts?limit=${limit}`);
 }
 
-export function getLiveGraph(accountId: string) {
-  return request<{ account: Record<string, unknown>; edges: Record<string, unknown>[]; source: string }>(`/api/graph/${encodeURIComponent(accountId)}?limit=100`);
+// asOf limits the neighborhood to transactions at or before the alert, so nothing later is shown.
+export function getLiveGraph(accountId: string, asOf?: string) {
+  const at = asOf ? `&as_of=${encodeURIComponent(asOf)}` : '';
+  return request<{ account: Record<string, unknown>; edges: Record<string, unknown>[]; source: string; as_of?: string | null }>(`/api/graph/${encodeURIComponent(accountId)}?limit=100${at}`);
 }
 
 export function runLiveInvestigation(payload: { case_id: string; context: Record<string, unknown> }) {
