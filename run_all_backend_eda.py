@@ -32,7 +32,7 @@ def main():
     print("""
     ======================================================================
     ENTERPRISE DATA PIPELINE: MASTER EXECUTION BATCH
-    Team 12 | DATA 298A | Fraud Intelligence Platform
+    Team 2 | DATA 298A | Fraud Intelligence Platform
     ======================================================================
     This master script sequentially enforces data extraction, 
     strict constraint cleaning, and exploratory data visualization 

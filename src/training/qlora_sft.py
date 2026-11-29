@@ -25,7 +25,7 @@ def _render_mistral_training_text(example, tokenizer):
         )
     }
 
-def train(model_name: str, dataset: Path, output_dir: Path, *, max_steps=100, seed=42, max_samples=None, **kwargs):
+def train(model_name: str, dataset: Path, output_dir: Path, *, max_steps=100, seed=42, max_samples=None, resume_from_checkpoint=None, **kwargs):
     try:
         from datasets import load_dataset
         from transformers import BitsAndBytesConfig, TrainingArguments, AutoModelForCausalLM, AutoTokenizer
@@ -72,10 +72,10 @@ def train(model_name: str, dataset: Path, output_dir: Path, *, max_steps=100, se
         trainer = SFTTrainer(model=model, processing_class=tokenizer, train_dataset=data, peft_config=lora, formatting_func=formatting_func, args=args)
     except TypeError:
         trainer = SFTTrainer(model=model, tokenizer=tokenizer, train_dataset=data, peft_config=lora, formatting_func=formatting_func, args=args)
-    result = trainer.train(); trainer.save_model(str(output_dir)); trainer.save_state(); tokenizer.save_pretrained(str(output_dir))
+    result = trainer.train(resume_from_checkpoint=resume_from_checkpoint); trainer.save_model(str(output_dir)); trainer.save_state(); tokenizer.save_pretrained(str(output_dir))
     (output_dir / "loss_history.json").write_text(json.dumps(trainer.state.log_history, default=str, indent=2))
-    (output_dir / "training_run.json").write_text(json.dumps({"model": spec, "dataset": str(dataset), "dataset_rows": len(data), "seed": seed, "max_steps": max_steps, "wall_clock_seconds": time.time() - started, "train_metrics": result.metrics, "output_dir": str(output_dir)}, default=str, indent=2))
+    (output_dir / "training_run.json").write_text(json.dumps({"model": spec, "dataset": str(dataset), "dataset_rows": len(data), "seed": seed, "max_steps": max_steps, "resume_from_checkpoint": str(resume_from_checkpoint) if resume_from_checkpoint else None, "wall_clock_seconds": time.time() - started, "train_metrics": result.metrics, "output_dir": str(output_dir)}, default=str, indent=2))
     return result.metrics
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(); p.add_argument("--model", required=True, choices=["gemma", "granite", "ministral", "qwen"]); p.add_argument("--dataset", type=Path, required=True); p.add_argument("--output-dir", type=Path, required=True); p.add_argument("--max-steps", type=int, default=100); a = p.parse_args(); print(train(a.model, a.dataset, a.output_dir, max_steps=a.max_steps))
+    p = argparse.ArgumentParser(); p.add_argument("--model", required=True, choices=["gemma", "granite", "ministral", "qwen", "llama31_8b"]); p.add_argument("--dataset", type=Path, required=True); p.add_argument("--output-dir", type=Path, required=True); p.add_argument("--max-steps", type=int, default=100); a = p.parse_args(); print(train(a.model, a.dataset, a.output_dir, max_steps=a.max_steps))
