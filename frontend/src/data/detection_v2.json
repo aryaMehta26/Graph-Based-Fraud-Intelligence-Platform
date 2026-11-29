@@ -1,0 +1,389 @@
+{
+  "operating_point": "threshold chosen on the validation period (F1-optimal), applied once to test",
+  "test_period": "Sep 15 01:24 - Sep 16 23:59 (clean chronological split; laundering-only Sep 17-28 tail removed)",
+  "test_rows": 4783688,
+  "test_laundering": 4580,
+  "test_days": 1.9409722222222223,
+  "champion": "v2_leakfree",
+  "models": [
+    {
+      "key": "v2_leakfree",
+      "name": "M4 Pattern-feature XGBoost",
+      "features": "tabular + 28 pattern + 13 extra (leak-free)",
+      "role": "deployed \u00b7 live",
+      "pr_auc": 0.5627118220968284,
+      "roc_auc": 0.9854393264058087,
+      "threshold": 0.7733604311943054,
+      "precision": 0.7771948233648128,
+      "recall": 0.4851528384279476,
+      "f1": 0.5973921225971232,
+      "alerts": 2859,
+      "tp": 2222,
+      "fp": 637,
+      "fn": 2358,
+      "alerts_per_day": 1472.9731663685152,
+      "scheme_recall": 0.8976215098241985,
+      "tn": 4778471,
+      "precision_legit": 0.9995067801002713,
+      "recall_legit": 0.9998667115285949,
+      "f1_legit": 0.999686713416626,
+      "macro_precision": 0.8883508017325421,
+      "macro_recall": 0.7425097749782712,
+      "macro_f1": 0.7985394180068746
+    },
+    {
+      "key": "v2_graph",
+      "name": "M5 Pattern + graph XGBoost",
+      "features": "M4 features + degree + Leiden (transductive)",
+      "role": "best offline",
+      "pr_auc": 0.5932565533947042,
+      "roc_auc": 0.9849926119985636,
+      "threshold": 0.749339759349823,
+      "precision": 0.8392238392238393,
+      "recall": 0.52882096069869,
+      "f1": 0.6488079292794,
+      "alerts": 2886,
+      "tp": 2422,
+      "fp": 464,
+      "fn": 2158,
+      "alerts_per_day": 1486.8837209302326,
+      "scheme_recall": 0.9348500517063082,
+      "tn": 4778644,
+      "precision_legit": 0.9995486112999451,
+      "recall_legit": 0.9999029107523831,
+      "f1_legit": 0.9997257296355302,
+      "macro_precision": 0.9193862252618922,
+      "macro_recall": 0.7643619357255366,
+      "macro_f1": 0.8242668294574651
+    },
+    {
+      "key": "gnn",
+      "name": "M3 GraphSAGE / PNA GNN",
+      "features": "raw transaction fields",
+      "role": "experiment",
+      "pr_auc": 0.37883158009933626,
+      "roc_auc": 0.9791351262986048,
+      "threshold": 0.9342755675315857,
+      "precision": 0.6576190476190477,
+      "recall": 0.301528384279476,
+      "f1": 0.4134730538922156,
+      "alerts": 2100,
+      "tp": 1381,
+      "fp": 719,
+      "fn": 3199,
+      "alerts_per_day": 1081.932021466905,
+      "scheme_recall": null,
+      "tn": 4778389,
+      "precision_legit": 0.9993309753998044,
+      "recall_legit": 0.9998495535150074,
+      "f1_legit": 0.9995901971990323,
+      "macro_precision": 0.828475011509426,
+      "macro_recall": 0.6506889688972417,
+      "macro_f1": 0.706531625545624
+    },
+    {
+      "key": "clean_graph",
+      "name": "M2 Graph-enhanced XGBoost",
+      "features": "tabular + degree + Leiden",
+      "role": "298A model, clean split",
+      "pr_auc": 0.25102850030354457,
+      "roc_auc": 0.9783275849556227,
+      "threshold": 0.9884089231491089,
+      "precision": 0.5029171528588098,
+      "recall": 0.18820960698689956,
+      "f1": 0.2739116619002224,
+      "alerts": 1714,
+      "tp": 862,
+      "fp": 852,
+      "fn": 3718,
+      "alerts_per_day": 883.0626118067978,
+      "scheme_recall": null,
+      "tn": 4778256,
+      "precision_legit": 0.9992224968182596,
+      "recall_legit": 0.9998217240539448,
+      "f1_legit": 0.9995220206248623,
+      "macro_precision": 0.7510698248385347,
+      "macro_recall": 0.5940156655204222,
+      "macro_f1": 0.6367168412625424
+    },
+    {
+      "key": "clean_baseline",
+      "name": "M1 Baseline XGBoost",
+      "features": "11 tabular",
+      "role": "298A model, clean split",
+      "pr_auc": 0.0260998420395747,
+      "roc_auc": 0.9007761757028544,
+      "threshold": 0.9713597893714905,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "alerts": 0,
+      "tp": 0,
+      "fp": 0,
+      "fn": 4580,
+      "alerts_per_day": 0.0,
+      "scheme_recall": null,
+      "tn": 4779108,
+      "precision_legit": 0.9990425797000139,
+      "recall_legit": 1.0,
+      "f1_legit": 0.9995210605768438,
+      "macro_precision": 0.49952128985000693,
+      "macro_recall": 0.5,
+      "macro_f1": 0.4997605302884219
+    }
+  ],
+  "per_typology_recall": {
+    "v2_leakfree": {
+      "BIPARTITE": {
+        "laundering_rows": 201,
+        "caught": 126,
+        "recall": 0.6268656716417911
+      },
+      "CYCLE": {
+        "laundering_rows": 248,
+        "caught": 190,
+        "recall": 0.7661290322580645
+      },
+      "FAN-IN": {
+        "laundering_rows": 321,
+        "caught": 259,
+        "recall": 0.8068535825545171
+      },
+      "FAN-OUT": {
+        "laundering_rows": 234,
+        "caught": 210,
+        "recall": 0.8974358974358975
+      },
+      "GATHER-SCATTER": {
+        "laundering_rows": 562,
+        "caught": 498,
+        "recall": 0.8861209964412812
+      },
+      "RANDOM": {
+        "laundering_rows": 230,
+        "caught": 160,
+        "recall": 0.6956521739130435
+      },
+      "SCATTER-GATHER": {
+        "laundering_rows": 442,
+        "caught": 417,
+        "recall": 0.9434389140271493
+      },
+      "STACK": {
+        "laundering_rows": 519,
+        "caught": 356,
+        "recall": 0.6859344894026975
+      },
+      "UNMATCHED": {
+        "laundering_rows": 1823,
+        "caught": 6,
+        "recall": 0.0032912781130005485
+      }
+    },
+    "v2_graph": {
+      "BIPARTITE": {
+        "laundering_rows": 201,
+        "caught": 156,
+        "recall": 0.7761194029850746
+      },
+      "CYCLE": {
+        "laundering_rows": 248,
+        "caught": 211,
+        "recall": 0.8508064516129032
+      },
+      "FAN-IN": {
+        "laundering_rows": 321,
+        "caught": 270,
+        "recall": 0.8411214953271028
+      },
+      "FAN-OUT": {
+        "laundering_rows": 234,
+        "caught": 219,
+        "recall": 0.9358974358974359
+      },
+      "GATHER-SCATTER": {
+        "laundering_rows": 562,
+        "caught": 519,
+        "recall": 0.9234875444839857
+      },
+      "RANDOM": {
+        "laundering_rows": 230,
+        "caught": 193,
+        "recall": 0.8391304347826087
+      },
+      "SCATTER-GATHER": {
+        "laundering_rows": 442,
+        "caught": 425,
+        "recall": 0.9615384615384616
+      },
+      "STACK": {
+        "laundering_rows": 519,
+        "caught": 421,
+        "recall": 0.8111753371868978
+      },
+      "UNMATCHED": {
+        "laundering_rows": 1823,
+        "caught": 8,
+        "recall": 0.004388370817334065
+      }
+    }
+  },
+  "overfitting_pr_auc": {
+    "v2_leakfree": {
+      "train": 0.5584799268839572,
+      "val": 0.6139721863363856,
+      "test": 0.5627118220968284
+    },
+    "v2_graph": {
+      "train": 0.6396233278673695,
+      "val": 0.6388991875203881,
+      "test": 0.5932565533947042
+    }
+  },
+  "calibration": {
+    "model": "v2_leakfree",
+    "method": "isotonic regression fitted on the validation period; apply numpy.interp(score, x, y)",
+    "test_brier_raw": 0.0013737131375819445,
+    "test_brier_calibrated": 0.0005469723246116349,
+    "test_brier_base_rate": 0.0009565034997649491,
+    "reliability_test": [
+      {
+        "band": "0.000-0.100",
+        "rows": 4715325,
+        "mean_raw_score": 0.0030025639571249485,
+        "observed_laundering_rate": 0.00022140573555375293,
+        "mean_calibrated": 0.00033083273302841133
+      },
+      {
+        "band": "0.100-0.300",
+        "rows": 52891,
+        "mean_raw_score": 0.16742056608200073,
+        "observed_laundering_rate": 0.010871414796468208,
+        "mean_calibrated": 0.022357609131750687
+      },
+      {
+        "band": "0.300-0.500",
+        "rows": 9243,
+        "mean_raw_score": 0.37693849205970764,
+        "observed_laundering_rate": 0.029644054960510657,
+        "mean_calibrated": 0.047651020045362556
+      },
+      {
+        "band": "0.500-0.700",
+        "rows": 2746,
+        "mean_raw_score": 0.5871297717094421,
+        "observed_laundering_rate": 0.11143481427530955,
+        "mean_calibrated": 0.12320882748621667
+      },
+      {
+        "band": "0.700-0.773",
+        "rows": 624,
+        "mean_raw_score": 0.7358180284500122,
+        "observed_laundering_rate": 0.2548076923076923,
+        "mean_calibrated": 0.25607894160515937
+      },
+      {
+        "band": "0.773-0.899",
+        "rows": 913,
+        "mean_raw_score": 0.8379851579666138,
+        "observed_laundering_rate": 0.46221248630887185,
+        "mean_calibrated": 0.5479064899519317
+      },
+      {
+        "band": "0.899-1.000",
+        "rows": 1946,
+        "mean_raw_score": 0.969375729560852,
+        "observed_laundering_rate": 0.9249743062692704,
+        "mean_calibrated": 0.9338324004201913
+      }
+    ]
+  },
+  "gemma_live": {
+    "alerts": 68,
+    "laundering_alerts": 53,
+    "per_pattern": {
+      "BIPARTITE": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 4
+      },
+      "CYCLE": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 2
+      },
+      "FAN_IN": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 4
+      },
+      "FAN_OUT": {
+        "precision": 0.13043478260869565,
+        "recall": 0.8571428571428571,
+        "f1": 0.22641509433962265,
+        "support": 7
+      },
+      "GATHER_SCATTER": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 14
+      },
+      "RANDOM": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 4
+      },
+      "SCATTER_GATHER": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 10
+      },
+      "STACK": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 8
+      }
+    },
+    "macro_precision": 0.016304347826086956,
+    "macro_recall": 0.10714285714285714,
+    "macro_f1": 0.02830188679245283,
+    "accuracy": 0.11320754716981132,
+    "legitimate_on_false_positives": 0,
+    "false_positives": 15,
+    "suspicious": 68,
+    "predicted_patterns": {
+      "FAN_OUT": 59,
+      "FAN_IN": 8,
+      "CYCLE": 1
+    },
+    "majority_class_accuracy": 0.2641509433962264,
+    "structural_check": {
+      "supports": 36,
+      "contradicts": 20,
+      "neutral": 12
+    },
+    "valid_json": 57,
+    "partial_json": 11,
+    "latency_median_s": 88.8,
+    "latency_p90_s": 142.83,
+    "confidence_mean_laundering": 0.8583819092444656,
+    "confidence_mean_false_positive": 0.8479999999999998
+  },
+  "legacy": {
+    "name": "Graph-enhanced XGBoost as reported in DATA 298A",
+    "pr_auc": 0.461665,
+    "roc_auc": 0.984645,
+    "threshold": 0.3,
+    "precision": 0.011098,
+    "recall": 0.991802,
+    "f1": 0.02195,
+    "note": "Inflated: that test split ended in a laundering-only tail (Sep 17-28) and used a fixed 0.30 cutoff."
+  }
+}
