@@ -141,7 +141,16 @@ def _graph_neighborhood(account_id: str, limit: int = 100) -> dict:
         return _graph_cache[account_id]
     if not GRAPH_DATA_PATH.exists():
         raise FileNotFoundError(f"Graph source not found: {GRAPH_DATA_PATH}")
-    columns = ["Timestamp", "src_acct", "dst_acct", "Amount Paid", "Payment Format"]
+    requested_columns = [
+        "Timestamp", "src_acct", "dst_acct", "Amount Paid", "Payment Format",
+        "src_out_degree", "src_in_degree", "src_total_degree",
+        "src_degree_centrality", "src_community_id", "src_community_size",
+        "src_community_fraud_rate", "dst_out_degree", "dst_in_degree",
+        "dst_total_degree", "dst_degree_centrality", "dst_community_id",
+        "dst_community_size", "dst_community_fraud_rate",
+    ]
+    available_columns = set(pq.ParquetFile(GRAPH_DATA_PATH).schema.names)
+    columns = [column for column in requested_columns if column in available_columns]
     edges: list[dict] = []
     parquet = pq.ParquetFile(GRAPH_DATA_PATH)
     for batch in parquet.iter_batches(batch_size=20000, columns=columns):
@@ -155,10 +164,16 @@ def _graph_neighborhood(account_id: str, limit: int = 100) -> dict:
                 "amount": _jsonable(row["Amount Paid"]),
                 "payment_format": _jsonable(row["Payment Format"]),
             })
+            if len(edges) >= limit:
+                break
         if len(edges) >= limit:
             break
     out_degree = sum(edge["src_acct"] == account_id for edge in edges)
     in_degree = sum(edge["dst_acct"] == account_id for edge in edges)
+    counterparties = sorted({
+        edge["dst_acct"] if edge["src_acct"] == account_id else edge["src_acct"]
+        for edge in edges
+    })
     account = {
         "account_id": account_id,
         "out_degree": out_degree,
@@ -167,8 +182,33 @@ def _graph_neighborhood(account_id: str, limit: int = 100) -> dict:
         "degree_centrality": (out_degree + in_degree) / max(1758573 - 1, 1),
         "community_id": "Unavailable",
         "community_size": 0,
+        "community_fraud_rate": None,
     }
-    payload = {"account": account, "edges": edges, "source": f"test-period Parquet ({GRAPH_DATA_PATH.name})"}
+    # The graph-enriched Parquet contains point-in-time account/community
+    # features. Use the first matching row only as metadata; edges remain the
+    # bounded transaction sample shown to the investigator.
+    if edges:
+        parquet = pq.ParquetFile(GRAPH_DATA_PATH)
+        for batch in parquet.iter_batches(batch_size=20000, columns=columns):
+            frame = batch.to_pandas()
+            matched = frame[(frame["src_acct"].astype(str) == account_id) | (frame["dst_acct"].astype(str) == account_id)]
+            if matched.empty:
+                continue
+            row = matched.iloc[0]
+            prefix = "src" if str(row["src_acct"]) == account_id else "dst"
+            account.update({
+                "community_id": _jsonable(row.get(f"{prefix}_community_id")),
+                "community_size": _jsonable(row.get(f"{prefix}_community_size")),
+                "community_fraud_rate": _jsonable(row.get(f"{prefix}_community_fraud_rate")),
+                "degree_centrality": _jsonable(row.get(f"{prefix}_degree_centrality")),
+            })
+            break
+    payload = {
+        "account": account,
+        "edges": edges,
+        "counterparties": counterparties,
+        "source": f"test-period Parquet ({GRAPH_DATA_PATH.name})",
+    }
     _graph_cache[account_id] = payload
     return payload
 
@@ -216,18 +256,39 @@ def _build_live_case_context(context: dict) -> dict:
     enriched["transactions"] = case_transactions
     enriched["accounts"] = [{"account_id": account_id} for account_id in sorted(case_accounts)]
     graph_stats = dict(context.get("graph_stats") or {})
+    graph = _graph_neighborhood(str(selected.get("src_acct")), limit=40)
+    graph_account = graph.get("account") or {}
     graph_stats.update({
         "case_window_transactions": len(case_transactions),
         "case_window_accounts": len(case_accounts),
         "case_window_cutoff": _jsonable(selected.get("Timestamp")),
         "case_window_source": "prior replay transactions involving selected accounts",
+        "graph_source": graph.get("source"),
+        "graph_edge_count": len(graph.get("edges") or []),
+        "graph_counterparty_count": len(graph.get("counterparties") or []),
+        "out_degree": graph_account.get("out_degree", 0),
+        "in_degree": graph_account.get("in_degree", 0),
+        "total_degree": graph_account.get("total_degree", 0),
+        "degree_centrality": graph_account.get("degree_centrality", 0),
+        "community_id": graph_account.get("community_id"),
+        "community_size": graph_account.get("community_size", 0),
+        "community_fraud_rate": graph_account.get("community_fraud_rate"),
     })
     enriched["graph_stats"] = graph_stats
     evidence = list(enriched.get("retrieved_evidence") or [])
     evidence.append(
         f"Case window contains {len(case_transactions)} transaction(s) and {len(case_accounts)} account(s) at or before the selected alert timestamp."
     )
+    evidence.append(
+        f"Graph retrieval found {len(graph.get('edges') or [])} bounded transaction edge(s) and {len(graph.get('counterparties') or [])} unique counterparty account(s) for {selected.get('src_acct')}."
+    )
+    if graph_account.get("community_id") not in (None, "Unavailable"):
+        evidence.append(
+            f"The selected account belongs to community {graph_account.get('community_id')} with {graph_account.get('community_size')} account(s)."
+        )
     enriched["retrieved_evidence"] = evidence
+    enriched["graph_edges"] = graph.get("edges") or []
+    enriched["graph_counterparties"] = graph.get("counterparties") or []
     return enriched
 
 
@@ -400,6 +461,54 @@ def _run_gemma(payload: dict) -> dict:
             f"The grounded live window contains {len(transactions)} transaction(s) across {len(accounts)} account(s); inspect the linked network and transaction history.",
             "Gemma did not return a valid structured report for this request, so its pattern and confidence are unavailable.",
         ]
+    # Deterministic alert verification is kept separate from Gemma's narrative.
+    # This makes it possible to distinguish a model hypothesis from evidence
+    # available in the pipeline and avoids presenting generated prose as proof.
+    if not transactions:
+        alert_assessment = "INSUFFICIENT_EVIDENCE"
+    elif score >= REVIEW_THRESHOLD:
+        alert_assessment = "SUPPORTED"
+    else:
+        alert_assessment = "NOT_SUPPORTED"
+    supporting_evidence = [
+        f"XGBoost score {score:.3f} is {'above' if score >= REVIEW_THRESHOLD else 'below'} the validation-chosen review threshold {REVIEW_THRESHOLD:.3f}.",
+    ]
+    if transactions:
+        supporting_evidence.append(
+            f"The bounded point-in-time case window contains {len(transactions)} transaction(s) across {len(accounts)} account(s)."
+        )
+    if out_degree or in_degree:
+        supporting_evidence.append(
+            f"The retrieved graph neighborhood contains {out_degree} outgoing and {in_degree} incoming edge(s) for the selected account."
+        )
+    contradicting_evidence = []
+    if transactions and score < REVIEW_THRESHOLD:
+        contradicting_evidence.append(
+            "The frozen classifier score is below the live review threshold; the alert is not supported by the classifier alone."
+        )
+    prevention_actions = [
+        "Review the linked transaction history and account neighborhood before disposition.",
+        "Verify the source and destination accounts and investigate any repeated or coordinated transfers.",
+        "If the alert is confirmed, apply the institution's hold, escalation, and reporting procedures.",
+    ]
+    report["alert_assessment"] = alert_assessment
+    report["why_flagged"] = rationale
+    report["supporting_evidence"] = supporting_evidence
+    report["contradicting_evidence"] = contradicting_evidence
+    report["prevention_actions"] = prevention_actions
+    report["evidence_status"] = {
+        "transaction_window": len(transactions) > 0,
+        "graph_retrieved": bool(graph.get("graph_edge_count", 0)),
+        "community_retrieved": graph.get("community_id") not in (None, "Unavailable"),
+        "shap": "UNAVAILABLE_ARTIFACT_NOT_PRESENT",
+    }
+    report["model_explanation"] = {
+        "method": "XGBoost score and retrieved graph features",
+        "xgboost_score": score,
+        "review_threshold": REVIEW_THRESHOLD,
+        "shap_status": "unavailable: no checked-in SHAP artifact for the live champion model",
+    }
+    report["rationale_points"] = rationale_points
     return {
         "report": report,
         "latency_seconds": trace.get("latency_seconds", 0),
