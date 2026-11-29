@@ -1,0 +1,33 @@
+[
+  {
+    "case_id": "validation_attempt_2249",
+    "source_trace": "artifacts/final_benchmark/posthoc_audit/gemma_validation_traces_guarded_v2.jsonl",
+    "context": {
+      "transactions": [{"amount": 25496.68, "payment_format": "ACH", "timestamp": "2022-09-16T12:38:00", "src_acct": "82B75BF30", "dst_acct": "82AD58260"}],
+      "accounts": [{"account_id": "82AD58260", "total_degree": 66, "out_degree": 17, "in_degree": 49, "community_id": 4}],
+      "graph_stats": {"transaction_count": 1, "account_count": 2}
+    },
+    "evidence": [
+      "Observed transaction amount was 25496.68.",
+      "Payment format observed: ACH.",
+      "Account 82AD58260 has total degree 66.",
+      "Account 00000000 has total degree 999."
+    ],
+    "expected_statuses": ["SUPPORTED", "SUPPORTED", "SUPPORTED", "UNSUPPORTED"]
+  },
+  {
+    "case_id": "validation_legitimate_002",
+    "source_trace": "artifacts/final_benchmark/posthoc_audit/gemma_validation_traces_guarded_v2.jsonl",
+    "context": {
+      "transactions": [{"amount": 89.75, "payment_format": "Credit Card", "timestamp": "2022-09-15"}],
+      "accounts": [{"account_id": "8137193A0", "total_degree": 88}],
+      "graph_stats": {"transaction_count": 6, "account_count": 11}
+    },
+    "evidence": [
+      "Account 8137193A0 has total degree 88.",
+      "Payment formats observed: Credit Card.",
+      "Account 8137193A0 has total degree 12345."
+    ],
+    "expected_statuses": ["SUPPORTED", "SUPPORTED", "UNSUPPORTED"]
+  }
+]
