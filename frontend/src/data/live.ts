@@ -11,6 +11,8 @@ export type LivePrediction = {
   prediction: string;
   source: string;
   investigatable?: boolean;
+  review_threshold?: number;
+  'Is Laundering'?: number;
 };
 
 export type LiveReportRow = {
@@ -53,15 +55,21 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export function getLiveStatus() {
-  return request<{ status: string; data_available: boolean; model_available: boolean; gemma_enabled: boolean; gemma_loaded: boolean }>('/api/live/status');
+  return request<{ status: string; data_available: boolean; model_available: boolean; gemma_enabled: boolean; gemma_loaded: boolean; model?: string; review_threshold?: number; high_threshold?: number }>('/api/live/status');
 }
 
 export function getLivePredictions(limit = 8) {
   return request<{ items: LivePrediction[] }>(`/api/live/predictions?limit=${limit}`);
 }
 
-export function getLiveGraph(accountId: string) {
-  return request<{ account: Record<string, unknown>; edges: Record<string, unknown>[]; source: string }>(`/api/graph/${encodeURIComponent(accountId)}?limit=100`);
+export function getLiveAlerts(limit = 100) {
+  return request<{ items: LivePrediction[]; review_threshold: number }>(`/api/live/alerts?limit=${limit}`);
+}
+
+// asOf limits the neighborhood to transactions at or before the alert, so nothing later is shown.
+export function getLiveGraph(accountId: string, asOf?: string) {
+  const at = asOf ? `&as_of=${encodeURIComponent(asOf)}` : '';
+  return request<{ account: Record<string, unknown>; edges: Record<string, unknown>[]; source: string; as_of?: string | null }>(`/api/graph/${encodeURIComponent(accountId)}?limit=100${at}`);
 }
 
 export function runLiveInvestigation(payload: { case_id: string; context: Record<string, unknown> }) {
