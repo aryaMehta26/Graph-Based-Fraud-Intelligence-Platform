@@ -64,6 +64,8 @@ def main() -> int:
                     help="with --investigator backend: stub | transformers:<model>[@rev][,adapter=<dir>] | "
                          "openai:<base_url>,model=<name> | modal:<url>")
     ap.add_argument("--name-prefix", help="investigator name for backend runs (default: the backend kind)")
+    ap.add_argument("--set", dest="eval_set", choices=["dev", "dev_mini", "test"],
+                    help="evaluation set from data/v3/eval_sets/ (hash-checked); overrides --split")
     ap.add_argument("--split", default="val")
     ap.add_argument("--sample", type=int, help="evaluate a fixed-seed random sample of cases")
     ap.add_argument("--seed", type=int, default=0)
@@ -77,25 +79,35 @@ def main() -> int:
     ap.add_argument("--mlflow", action="store_true")
     ap.add_argument("--final-test-run", action="store_true")
     args = ap.parse_args()
-    if args.split == "test" and not args.final_test_run:
+    set_manifest = None
+    if args.eval_set:
+        from src.aml.v3.eval_sets import load_set
+        set_manifest, cases, labels = load_set(ROOT / "data" / "v3" / "eval_sets" / f"{args.eval_set}.json", args.cases)
+        args.split = set_manifest["split"]
+    if (args.split == "test" or (set_manifest or {}).get("frozen")) and not args.final_test_run:
         raise SystemExit("the test split is frozen until the final run (#50); pass --final-test-run only then")
 
     inv = make_investigator(args)
-    name = args.name or f"{inv.name}_{args.split}" + (f"_n{args.sample}" if args.sample else "")
+    label = args.eval_set or args.split
+    name = args.name or f"{inv.name}_{label}" + (f"_n{args.sample}" if args.sample else "")
     variant = args.variant or getattr(inv, "variant", None)
     cases_path = args.cases / f"{args.split}_cases.jsonl"
-    cases = [CaseV3.from_dict(json.loads(l)) for l in open(cases_path)]
-    labels = {json.loads(l)["case_id"]: json.loads(l) for l in open(args.cases / f"{args.split}_labels.jsonl")}
-    if args.sample and args.sample < len(cases):
-        cases = sorted(random.Random(args.seed).sample(cases, args.sample), key=lambda c: c.case_id)
-    manifest = case_ids_sha256(sorted(c.case_id for c in cases))
+    if set_manifest is None:
+        cases = [CaseV3.from_dict(json.loads(l)) for l in open(cases_path)]
+        labels = {json.loads(l)["case_id"]: json.loads(l) for l in open(args.cases / f"{args.split}_labels.jsonl")}
+        if args.sample and args.sample < len(cases):
+            cases = sorted(random.Random(args.seed).sample(cases, args.sample), key=lambda c: c.case_id)
+        manifest = case_ids_sha256(sorted(c.case_id for c in cases))
+    else:
+        manifest = set_manifest["hashes"]["case_content"]
 
     t0 = time.time()
     results = run(inv, cases, labels)
     metrics = compute_metrics(results, n_boot=args.n_boot, seed=args.seed)
     cfg = RunConfig(name=name, split=args.split, variant=variant, investigator=inv.name, model=inv.model,
                     backend=inv.backend, sample=args.sample, seed=args.seed, n_boot=args.n_boot,
-                    extra={"cases_file_sha256": file_sha256(cases_path), "corrupt_first": args.corrupt_first})
+                    extra={"cases_file_sha256": file_sha256(cases_path), "corrupt_first": args.corrupt_first,
+                           "eval_set": args.eval_set or ""})
     result = run_result(cfg, results, metrics, manifest, git_commit(ROOT))
 
     (args.out / "reports").mkdir(parents=True, exist_ok=True)
