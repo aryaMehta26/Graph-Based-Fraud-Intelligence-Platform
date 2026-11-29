@@ -22,39 +22,11 @@ import time
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
-import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from src.aml.v3.features import load_features  # noqa: E402
 from src.aml.v3.why_flagged import WhyFlaggedExplainer, describe  # noqa: E402
-
-TABULAR = ["log_amount", "is_ACH", "is_Cheque", "is_CC", "is_Wire", "is_Bitcoin",
-           "hour", "dow", "is_weekend", "is_cross_currency", "amount_bucket"]
-
-
-def load_test(data_root: Path, features: list[str]) -> np.ndarray:
-    pf = data_root / "experiments" / "pattern_features" / "data"
-    sources = [data_root / "experiments" / "clean_split" / "data" / "processed" / "test_graph_enriched.parquet",
-               pf / "pattern_test.parquet", pf / "extra_test.parquet"]
-    blocks, taken = [], set()
-    for path in sources:
-        have = set(pq.ParquetFile(path).schema.names)
-        want = [f for f in features if f in have and f not in taken
-                and (path.name.startswith(("pattern", "extra")) or f in TABULAR)]
-        taken.update(want)
-        if not want:
-            continue
-        df = pd.read_parquet(path, columns=want)
-        if "amount_bucket" in df:
-            df["amount_bucket"] = df["amount_bucket"].astype("category").cat.codes
-        blocks.append(df)
-    df = pd.concat(blocks, axis=1)
-    missing = [f for f in features if f not in df.columns]
-    if missing:
-        raise SystemExit(f"features not found in the test files: {missing}")
-    return df[features].to_numpy(np.float32)
-
 
 def main() -> int:
     parser = argparse.ArgumentParser()
@@ -65,7 +37,7 @@ def main() -> int:
 
     explainer = WhyFlaggedExplainer.from_live_bundle(ROOT / "data" / "live")
     meta = json.loads((ROOT / "data" / "live" / "live_model.json").read_text())
-    X = load_test(args.root, explainer.features)
+    X = load_features(args.root, "test", explainer.features)
     print(f"test rows {len(X):,}, features {X.shape[1]}  ({time.time() - t0:.0f}s)")
 
     import xgboost as xgb

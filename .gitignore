@@ -35,6 +35,7 @@ artifacts/**/traces/
 artifacts/llm_outputs/
 artifacts/metrics/
 artifacts/final_benchmark/
+artifacts/v3/
 
 # Model outputs and checkpoints
 artifacts/adapters/
