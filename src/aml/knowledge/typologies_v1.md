@@ -25,11 +25,15 @@ evidence; it is not a fraud label.
   real rather than duplicate-row noise, and cite every edge.
 
 ## STACK
-- Definition: a layered chain of transfers through sequential intermediary accounts.
-- Graph signature: A -> B -> C (and potentially more hops), usually with short
-  delays and limited overlap between successive counterparties.
-- Procedure: inspect hop order, timing, amount changes, and account reuse; do not
-  infer a chain from degree alone.
+- Definition: layered transfers in which several sources each pass value through
+  their own intermediary to a separate destination at about the same time
+  (stacked bipartite layers).
+- Graph signature: several parallel two-hop paths (source -> intermediary ->
+  destination); each account usually has one incoming and one outgoing edge, and
+  the paths share a time window rather than accounts.
+- Procedure: group the parallel paths by timing and amount, check that each hop
+  follows the previous one in time, and cite every edge; do not infer layering
+  from degree alone.
 
 ## SCATTER_GATHER
 - Definition: value leaves one source, is scattered across several accounts, and
@@ -45,18 +49,25 @@ evidence; it is not a fraud label.
   the timing and amounts on both sides.
 
 ## BIPARTITE
-- Definition: two account groups exchange value primarily across the groups.
-- Graph signature: dense cross-group edges with relatively few within-group edges.
-- Procedure: inspect both partitions, edge density, repeated counterparties, and
-  whether the apparent partition is stable across the time window.
+- Definition: a group of sending accounts pays a group of receiving accounts
+  directly, with no intermediaries.
+- Graph signature: several one-to-one transfers from distinct senders to distinct
+  receivers in a short window; each account typically appears once, so per-account
+  degree stays low even though the group is coordinated.
+- Procedure: look for coordination across the pairs (timing, similar amounts,
+  shared banks or currencies) rather than for a high-degree hub, and cite each
+  pair.
 
 ## RANDOM
-- Definition: activity does not show a coherent known topology in the available
-  evidence.
-- Graph signature: sparse or irregular relationships without a supported chain,
-  hub, cycle, or two-group structure.
-- Procedure: confirm that retrieval is complete enough before using RANDOM; record
-  missing-data limitations and avoid treating randomness as fraud.
+- Definition: value moves along a random-walk chain of accounts (in the IBM data,
+  up to a stated maximum number of hops) without returning to the origin.
+- Graph signature: a single directed path, often several hops long (short
+  one- or two-hop fragments also occur), where each intermediary receives once and
+  sends once; unlike CYCLE the path does not close, and unlike STACK there is one
+  path rather than several parallel ones. A short fragment alone is weak evidence.
+- Procedure: trace the path hop by hop with timestamps and amounts, note how
+  quickly value is passed on, and cite every edge. RANDOM is a laundering
+  typology, not a label for unexplained activity; use EMERGING_UNKNOWN for that.
 
 ## EMERGING_UNKNOWN
 - Definition: anomalous or suspicious activity that does not yet fit a known
@@ -68,12 +79,18 @@ evidence; it is not a fraud label.
 
 ## Sources
 
-1. IBM HI-Medium pattern taxonomy and repository artifacts: `data/input/HI-Medium_Patterns.txt`,
-   `src/models/04b_louvain_communities.py`, and `scripts/build_integrated_298b_benchmark.py`.
-2. Financial Action Task Force, *Money Laundering and Terrorist Financing Methods and Trends*,
+1. E. Altman, J. Blanusa, L. von Niederhausern, B. Egressy, A. Anghel and
+   K. Atasu, "Realistic Synthetic Financial Transactions for Anti-Money
+   Laundering Models", NeurIPS 2023 Datasets and Benchmarks Track. Defines the
+   eight laundering patterns used in the IBM AML dataset.
+2. IBM Transactions for Anti-Money Laundering dataset, pattern file
+   `HI-Medium_Patterns.txt`; the graph signatures above were checked against the
+   attempts in this file.
+3. Financial Action Task Force, *Money Laundering and Terrorist Financing Methods and Trends*,
    https://www.fatf-gafi.org/en/publications/Methodsandtrends.html
-3. FATF, *Professional Money Laundering*,
+4. FATF, *Professional Money Laundering*,
    https://www.fatf-gafi.org/en/publications/Methodsandtrends/Professional-money-laundering.html
 
-The external sources motivate the investigation concepts; the exact IBM labels
-and graph signatures above are project-specific operational definitions.
+The IBM paper and pattern file define the labels; the FATF reports motivate the
+investigation procedures. The graph signatures are project operational
+definitions and are hypotheses to corroborate, not proof.
