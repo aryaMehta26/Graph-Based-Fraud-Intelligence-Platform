@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import signal
 import time
@@ -50,6 +51,14 @@ MODEL_COMPARISON_PATH = MODELS_DIR / "model_comparison.json"
 LLM_EVAL_PATH = ARTIFACTS_DIR / "metrics" / "llm_eval.json"
 LLM_USAGE_LOG_PATH = ARTIFACTS_DIR / "metrics" / "llm_usage_log.json"
 LLM_OUTPUT_DIR = ARTIFACTS_DIR / "llm_outputs"
+
+# Live Gemma is opt-in because loading the 31B base model plus adapter is an
+# expensive GPU operation.  Colab sets these variables when the live demo is
+# enabled; local runs remain artifact-driven by default.
+LIVE_GEMMA_ENABLED = os.getenv("DATA298B_LIVE_GEMMA", "0").strip().lower() in {"1", "true", "yes"}
+LIVE_GEMMA_MODEL_ID = os.getenv("DATA298B_GEMMA_MODEL_ID", "google/gemma-4-31B")
+LIVE_GEMMA_ADAPTER_DIR = os.getenv("DATA298B_GEMMA_ADAPTER_DIR", "")
+LIVE_GEMMA_TRACE_DIR = Path(os.getenv("DATA298B_GEMMA_TRACE_DIR", str(ARTIFACTS_DIR / "live_gemma_traces")))
 TEST_SPLIT_PATH = PROCESSED_DIR / "split_test.parquet"
 TEST_GRAPH_PATH = PROCESSED_DIR / "test_graph_enriched.parquet"
 
@@ -830,10 +839,21 @@ def parse_pipeline_log(path: Path) -> dict[str, Any]:
     return summary
 
 
+def docker_executable() -> str | None:
+    return shutil.which("docker") or "/Applications/Docker.app/Contents/Resources/bin/docker"
+
+
 def fmt_int(value: int | None) -> str:
     if value is None:
         return "Unavailable"
     return f"{value:,}"
+
+
+def artifact_state(counts: dict[str, int], name: str) -> tuple[str, str]:
+    count = counts.get(name)
+    if count is None:
+        return "Missing", "Run stage 02 to generate locally"
+    return "Ready", f"{count:,} rows"
 
 
 def fmt_pct(value: float | None, digits: int = 2) -> str:
@@ -883,9 +903,18 @@ def section_panel(title: str, kicker: str | None = None) -> None:
 
 def image_if_present(path: Path, caption: str) -> None:
     if path.exists():
-        st.image(str(path), use_container_width=True, caption=caption)
+        try:
+            st.image(str(path), use_container_width=True, caption=caption)
+        except TypeError:
+            st.image(str(path), use_column_width=True, caption=caption)
     else:
         st.info(f"Missing artifact: `{path.relative_to(ROOT)}`")
+
+
+def segmented_control(label: str, options: list[str], default: str) -> str:
+    if hasattr(st, "segmented_control"):
+        return st.segmented_control(label, options, default=default)
+    return st.radio(label, options, index=options.index(default), horizontal=True)
 
 
 def artifact_exists(path: Path) -> bool:
@@ -1033,9 +1062,12 @@ def run_lakehouse_neo4j_sync() -> dict[str, Any]:
 def airflow_stack_status() -> dict[str, Any]:
     if not AIRFLOW_COMPOSE_PATH.exists():
         return {"ok": False, "error": "Airflow compose file not found."}
+    docker = docker_executable()
+    if not docker or not Path(docker).exists():
+        return {"ok": False, "error": "Docker executable not found. Start Docker Desktop first."}
     try:
         completed = subprocess.run(
-            ["docker", "compose", "-f", str(AIRFLOW_COMPOSE_PATH), "ps", "--format", "json"],
+            [docker, "compose", "-f", str(AIRFLOW_COMPOSE_PATH), "ps", "--format", "json"],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -1053,7 +1085,10 @@ def airflow_stack_status() -> dict[str, Any]:
 def run_airflow_compose(action: str = "up") -> dict[str, Any]:
     if not AIRFLOW_COMPOSE_PATH.exists():
         return {"ok": False, "stdout": "", "stderr": "Airflow compose file not found."}
-    cmd = ["docker", "compose", "-f", str(AIRFLOW_COMPOSE_PATH)]
+    docker = docker_executable()
+    if not docker or not Path(docker).exists():
+        return {"ok": False, "stdout": "", "stderr": "Docker executable not found. Start Docker Desktop first."}
+    cmd = [docker, "compose", "-f", str(AIRFLOW_COMPOSE_PATH)]
     if action == "up":
         cmd += ["up", "-d", "--build"]
     else:
@@ -1215,6 +1250,50 @@ def run_llm_investigator(subgraph_stem: str, variant: str, runs: int = 3) -> dic
 
 
 @st.cache_resource(show_spinner=False)
+def load_live_gemma_backend():
+    """Load the selected Gemma adapter once per Streamlit process."""
+    if not LIVE_GEMMA_ENABLED:
+        return None
+    if not LIVE_GEMMA_ADAPTER_DIR:
+        raise RuntimeError("DATA298B_GEMMA_ADAPTER_DIR is not configured.")
+    from src.aml.backend import TransformersBackend
+
+    return TransformersBackend(
+        LIVE_GEMMA_MODEL_ID,
+        adapter_path=LIVE_GEMMA_ADAPTER_DIR,
+        load_in_4bit=True,
+        device_map="auto",
+    )
+
+
+def run_live_gemma_case(subgraph_stem: str, subgraph_payload: dict[str, Any]) -> dict[str, Any]:
+    """Run one selected, already-grounded subgraph through the Gemma adapter."""
+    from src.aml.agent import AMLAgent
+    from src.aml.schemas import InvestigationCase
+
+    case = InvestigationCase(
+        case_id=f"live_{subgraph_stem}",
+        context=subgraph_payload,
+        ground_truth={},
+        split="live_demo",
+    )
+    trace_dir = LIVE_GEMMA_TRACE_DIR
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    return AMLAgent(
+        load_live_gemma_backend(),
+        max_tool_calls=1,
+        artifact_dir=str(trace_dir),
+    ).investigate(
+        case,
+        model_family="gemma",
+        variant="finetuned_live",
+        seed=42,
+        inference_config={"max_tokens": 700, "temperature": 0.0},
+        prefetch_tools=False,
+    )
+
+
+@st.cache_resource(show_spinner=False)
 def load_xgb_model(path: Path):
     if XGBClassifier is None or not path.exists():
         return None
@@ -1348,11 +1427,15 @@ def render_overview() -> None:
 
     with right:
         st.markdown("<div class='section-title'>Pipeline Asset Snapshot</div>", unsafe_allow_html=True)
+        clean_state, clean_detail = artifact_state(counts, "transactions_clean.parquet")
+        train_state, train_detail = artifact_state(counts, "split_train.parquet")
+        val_state, val_detail = artifact_state(counts, "split_val.parquet")
+        test_state, test_detail = artifact_state(counts, "split_test.parquet")
         rows = [
-            ("Raw parquet lake", "Ready", fmt_int(counts.get("transactions_clean.parquet"))),
-            ("Chronological train split", "Ready", fmt_int(counts.get("split_train.parquet"))),
-            ("Chronological val split", "Ready", fmt_int(counts.get("split_val.parquet"))),
-            ("Chronological test split", "Ready", fmt_int(counts.get("split_test.parquet"))),
+            ("Raw parquet lake", clean_state, clean_detail),
+            ("Chronological train split", train_state, train_detail),
+            ("Chronological val split", val_state, val_detail),
+            ("Chronological test split", test_state, test_detail),
             ("Baseline model artifacts", "Ready" if BASELINE_METRICS_PATH.exists() else "Missing", "Saved in data/models"),
             ("Graph model artifacts", "Ready" if GRAPH_METRICS_PATH.exists() else "Missing", "Saved in data/models"),
         ]
@@ -1380,12 +1463,17 @@ def render_pipeline() -> None:
 
     counts = parquet_row_counts()
     cols = st.columns(5)
+    clean_rows = counts.get("transactions_clean.parquet")
+    graph_rows = counts.get("transactions_graph.parquet")
+    train_rows = counts.get("split_train.parquet")
+    val_rows = counts.get("split_val.parquet")
+    test_rows = counts.get("split_test.parquet")
     metric_values = [
-        ("Raw CSV equivalent", fmt_int(counts.get("transactions_clean.parquet")), "31.9M rows staged"),
-        ("Graph-safe rows", fmt_int(counts.get("transactions_graph.parquet")), "after self-loop removal"),
-        ("Train split", fmt_int(counts.get("split_train.parquet")), "time-aware 70%"),
-        ("Validation split", fmt_int(counts.get("split_val.parquet")), "time-aware 15%"),
-        ("Test split", fmt_int(counts.get("split_test.parquet")), "time-aware 15%"),
+        ("Raw CSV equivalent", fmt_int(clean_rows), "31.9M rows staged" if clean_rows is not None else "processed parquet missing"),
+        ("Graph-safe rows", fmt_int(graph_rows), "after self-loop removal" if graph_rows is not None else "processed parquet missing"),
+        ("Train split", fmt_int(train_rows), "time-aware 70%" if train_rows is not None else "processed parquet missing"),
+        ("Validation split", fmt_int(val_rows), "time-aware 15%" if val_rows is not None else "processed parquet missing"),
+        ("Test split", fmt_int(test_rows), "time-aware 15%" if test_rows is not None else "processed parquet missing"),
     ]
     for col, (label, value, sub) in zip(cols, metric_values):
         with col:
@@ -1393,19 +1481,22 @@ def render_pipeline() -> None:
 
     st.markdown("")
     st.markdown("<div class='section-title'>Storage Volume Visual</div>", unsafe_allow_html=True)
-    volume_df = pd.DataFrame(
-        {
-            "rows": [
-                counts.get("transactions_clean.parquet", 0),
-                counts.get("transactions_graph.parquet", 0),
-                counts.get("split_train.parquet", 0),
-                counts.get("split_val.parquet", 0),
-                counts.get("split_test.parquet", 0),
-            ]
-        },
-        index=["raw", "graph", "train", "val", "test"],
-    )
-    render_simple_bar_chart(volume_df, color="#52a7ff", height=260)
+    if counts:
+        volume_df = pd.DataFrame(
+            {
+                "rows": [
+                    counts.get("transactions_clean.parquet", 0),
+                    counts.get("transactions_graph.parquet", 0),
+                    counts.get("split_train.parquet", 0),
+                    counts.get("split_val.parquet", 0),
+                    counts.get("split_test.parquet", 0),
+                ]
+            },
+            index=["raw", "graph", "train", "val", "test"],
+        )
+        render_simple_bar_chart(volume_df, color="#52a7ff", height=260)
+    else:
+        st.info("Processed parquet files are not present locally. Run stage 02 after obtaining the HI-Medium raw dataset.")
 
     st.markdown("")
     st.markdown(
@@ -1649,7 +1740,7 @@ def render_models() -> None:
     graph = load_json(GRAPH_METRICS_PATH)
     comparison = load_json(MODEL_COMPARISON_PATH)
 
-    split = st.segmented_control("Evaluation split", ["train", "val", "test"], default="test")
+    split = segmented_control("Evaluation split", ["train", "val", "test"], default="test")
     baseline_split = baseline.get(split, {})
     graph_split = graph.get(split, {})
     comparison_split = comparison.get(split, {})
@@ -1833,7 +1924,7 @@ def render_predictions() -> None:
     xgb_available = XGBClassifier is not None
 
     sample_size = st.select_slider("Sample rows to score from the start of the test split", options=[10000, 25000, 50000], value=25000)
-    model_choice = st.segmented_control("Prediction surface", ["Baseline", "Graph-Enhanced"], default="Baseline")
+    model_choice = segmented_control("Prediction surface", ["Baseline", "Graph-Enhanced"], default="Baseline")
     mode = "baseline" if model_choice == "Baseline" else "graph"
 
     if not xgb_available:
@@ -2014,25 +2105,40 @@ def render_graph() -> None:
     st.markdown("")
     st.markdown("<div class='section-title'>Live Neo4j Snapshot</div>", unsafe_allow_html=True)
     # Default to the QA/demo database so the ISA demo stays fast + repeatable.
-    db_name = st.selectbox("Graph database for live queries", ["fraudgraph", "neo4j"], index=0, key="graph_db_picker")
-    top_senders = try_neo4j_table(
-        db_name,
-        """
-        MATCH (a:Account)-[:SENT]->(t:Transaction)
-        RETURN a.account_id AS account_id, count(t) AS sent_transactions
-        ORDER BY sent_transactions DESC
-        LIMIT 10
-        """,
+    db_name = st.selectbox(
+        "Graph database for live queries",
+        ["fraudgraph", "neo4j"],
+        index=0 if os.getenv("NEO4J_DB", "neo4j") == "fraudgraph" else 1,
+        key="graph_db_picker",
     )
-    top_receivers = try_neo4j_table(
-        db_name,
-        """
-        MATCH (t:Transaction)-[:RECEIVED_BY]->(a:Account)
-        RETURN a.account_id AS account_id, count(t) AS received_transactions
-        ORDER BY received_transactions DESC
-        LIMIT 10
-        """,
+    use_live_query = st.checkbox(
+        "Run live Neo4j leaderboard scan",
+        value=False,
+        help="The full relationship scan can take about 90 seconds on this 31M-transaction graph.",
     )
+    if use_live_query:
+        top_senders = try_neo4j_table(
+            db_name,
+            """
+            MATCH (a:Account)-[:SENT]->(t:Transaction)
+            RETURN a.account_id AS account_id, count(t) AS sent_transactions
+            ORDER BY sent_transactions DESC
+            LIMIT 10
+            """,
+        )
+        top_receivers = try_neo4j_table(
+            db_name,
+            """
+            MATCH (t:Transaction)-[:RECEIVED_BY]->(a:Account)
+            RETURN a.account_id AS account_id, count(t) AS received_transactions
+            ORDER BY received_transactions DESC
+            LIMIT 10
+            """,
+        )
+        st.caption("Source: live Neo4j relationship scan")
+    else:
+        top_senders, top_receivers = local_graph_leaderboards()
+        st.caption("Source: graph_features_accounts.csv snapshot. Enable the live scan for direct Neo4j queries.")
     if not top_senders.empty or not top_receivers.empty:
         snap_a, snap_b = st.columns(2, gap="large")
         with snap_a:
@@ -2276,6 +2382,51 @@ def render_llm() -> None:
     sample_file = LLM_OUTPUT_DIR / f"{selected_subgraph}_{selected_variant}.json" if selected_variant else None
     subgraph_file = ARTIFACTS_DIR / f"{selected_subgraph}.json"
 
+    # Colab live path: the selected saved subgraph is sent to Gemma only when
+    # explicitly requested.  The saved artifact view remains available beside it.
+    live_subgraph_payload = load_json(subgraph_file) if artifact_exists(subgraph_file) else {}
+    if LIVE_GEMMA_ENABLED:
+        st.markdown("")
+        st.markdown("<div class='section-title'>Live Gemma Investigator</div>", unsafe_allow_html=True)
+        st.caption("This runs the selected grounded subgraph through the fine-tuned Gemma adapter in the Colab runtime and saves a trace.")
+        if not LIVE_GEMMA_ADAPTER_DIR or not Path(LIVE_GEMMA_ADAPTER_DIR).exists():
+            status_box("warn", "Gemma adapter path is unavailable", f"Set DATA298B_GEMMA_ADAPTER_DIR to the mounted Drive adapter folder. Current value: {LIVE_GEMMA_ADAPTER_DIR or 'empty'}")
+        elif not isinstance(live_subgraph_payload, dict) or not live_subgraph_payload:
+            status_box("warn", "No grounded subgraph selected", "Select a saved subgraph before running live Gemma.")
+        elif st.button("Run selected case through live Gemma", type="primary", key="run_live_gemma"):
+            with st.spinner("Loading Gemma once and generating the investigation report..."):
+                try:
+                    st.session_state[f"live_gemma_trace:{selected_subgraph}"] = run_live_gemma_case(selected_subgraph, live_subgraph_payload)
+                    st.session_state.pop(f"live_gemma_error:{selected_subgraph}", None)
+                except Exception as exc:
+                    st.session_state[f"live_gemma_error:{selected_subgraph}"] = str(exc)
+            st.rerun()
+
+        live_error = st.session_state.get(f"live_gemma_error:{selected_subgraph}")
+        if live_error:
+            status_box("warn", "Live Gemma inference failed", live_error)
+        live_trace = st.session_state.get(f"live_gemma_trace:{selected_subgraph}")
+        if isinstance(live_trace, dict) and isinstance(live_trace.get("report"), dict):
+            live_report = live_trace["report"]
+            st.markdown(
+                f"<div class='case-shell'><div class='case-head'><div><h4>Live Gemma report</h4><p>Case: {selected_subgraph}</p></div>{risk_pill(str(live_report.get('risk_level', 'UNKNOWN')))}</div></div>",
+                unsafe_allow_html=True,
+            )
+            live_a, live_b, live_c = st.columns(3)
+            with live_a:
+                metric_card("Decision", str(live_report.get("decision", "—")), "live model output")
+            with live_b:
+                metric_card("Pattern", str(live_report.get("pattern", "—")), "live model output")
+            with live_c:
+                metric_card("Confidence", f"{float(live_report.get('confidence', 0.0)):.2f}", "model output")
+            st.markdown("**Grounded evidence**")
+            for item in live_report.get("evidence", []) or []:
+                st.markdown(f"- {item}")
+            st.markdown("**Recommended actions**")
+            for item in live_report.get("recommended_actions", []) or []:
+                st.markdown(f"- {item}")
+            st.info(f"Live trace saved under `{LIVE_GEMMA_TRACE_DIR}`. Latency: {float(live_trace.get('latency_seconds', 0.0)):.2f}s")
+
     # Always show the subgraph itself (input evidence), even if the chosen LLM variant failed.
     if artifact_exists(subgraph_file):
         subgraph_payload = load_json(subgraph_file)
@@ -2408,17 +2559,18 @@ def try_neo4j_stats(database: str) -> dict[str, Any]:
         uri, auth, db = neo4j_target(database)
         driver = GraphDatabase.driver(uri, auth=auth)
         with driver.session(database=db) as session:
-            node_count = session.run("MATCH (n) RETURN count(n) AS c").single()["c"]
-            rel_count = session.run("MATCH ()-[r]->() RETURN count(r) AS c").single()["c"]
+            account_count = session.run("MATCH (a:Account) RETURN count(a) AS c").single()["c"]
             tx_count = session.run("MATCH (t:Transaction) RETURN count(t) AS c").single()["c"]
+            sent_count = session.run("MATCH ()-[:SENT]->() RETURN count(*) AS c").single()["c"]
+            received_count = session.run("MATCH ()-[:RECEIVED_BY]->() RETURN count(*) AS c").single()["c"]
             fraud_count = session.run(
                 "MATCH (t:Transaction) WHERE coalesce(t.is_laundering, 0) = 1 RETURN count(t) AS c"
             ).single()["c"]
         driver.close()
         return {
             "ok": True,
-            "nodes": node_count,
-            "rels": rel_count,
+            "nodes": account_count + tx_count,
+            "rels": sent_count + received_count,
             "transactions": tx_count,
             "fraud_transactions": fraud_count,
         }
@@ -2441,6 +2593,27 @@ def try_neo4j_table(database: str, query: str) -> pd.DataFrame:
         return pd.DataFrame()
 
 
+@st.cache_data(show_spinner=False)
+def local_graph_leaderboards() -> tuple[pd.DataFrame, pd.DataFrame]:
+    path = PROCESSED_DIR / "graph_features_accounts.csv"
+    if not path.exists():
+        return pd.DataFrame(), pd.DataFrame()
+    features = pd.read_csv(path, usecols=["account_id", "out_degree", "in_degree"])
+    senders = (
+        features.nlargest(10, "out_degree")
+        .rename(columns={"out_degree": "sent_transactions"})
+        [["account_id", "sent_transactions"]]
+        .reset_index(drop=True)
+    )
+    receivers = (
+        features.nlargest(10, "in_degree")
+        .rename(columns={"in_degree": "received_transactions"})
+        [["account_id", "received_transactions"]]
+        .reset_index(drop=True)
+    )
+    return senders, receivers
+
+
 def render_ops() -> None:
     st.markdown("<div class='eyebrow'>Ops</div>", unsafe_allow_html=True)
     st.title("Operational Readiness")
@@ -2450,15 +2623,19 @@ def render_ops() -> None:
     )
 
     # Default to the QA/demo database so counts reflect button-driven loads.
-    db_name = st.selectbox("Neo4j database", ["fraudgraph", "neo4j"], index=0)
+    db_name = st.selectbox(
+        "Neo4j database",
+        ["fraudgraph", "neo4j"],
+        index=0 if os.getenv("NEO4J_DB", "neo4j") == "fraudgraph" else 1,
+    )
     stats = try_neo4j_stats(db_name)
 
     if stats.get("ok"):
         cols = st.columns(4)
         values = [
             ("Neo4j status", "Online", db_name),
-            ("Nodes", fmt_int(stats["nodes"]), "all labels"),
-            ("Relationships", fmt_int(stats["rels"]), "all relationship types"),
+            ("Nodes", fmt_int(stats["nodes"]), "Account + Transaction"),
+            ("Relationships", fmt_int(stats["rels"]), "SENT + RECEIVED_BY"),
             ("Fraud transactions", fmt_int(stats["fraud_transactions"]), "within Transaction label"),
         ]
         for col, (label, value, sub) in zip(cols, values):

@@ -1,0 +1,24 @@
+[
+  {
+    "case_id": "synthetic_fan_in_001",
+    "context": {
+      "transaction": {"amount": 25000.0, "payment_format": "ACH", "timestamp": "2022-09-16T12:38:00"},
+      "sender": {"account_id": "SYN-SENDER", "historical_out_degree": 1, "historical_in_degree": 0},
+      "receiver": {"account_id": "SYN-RECEIVER", "historical_in_degree": 4, "historical_out_degree": 0},
+      "relationships": [{"source": "SYN-A", "target": "SYN-RECEIVER"}, {"source": "SYN-B", "target": "SYN-RECEIVER"}, {"source": "SYN-C", "target": "SYN-RECEIVER"}],
+      "community": {"receiver_community_id": 7, "receiver_community_size": 4}
+    },
+    "ground_truth": {"decision": "SUSPICIOUS", "pattern": "FAN_IN", "risk_level": "HIGH"}
+  },
+  {
+    "case_id": "synthetic_legitimate_001",
+    "context": {
+      "transaction": {"amount": 75.0, "payment_format": "Credit Card", "timestamp": "2022-09-16T12:39:00"},
+      "sender": {"account_id": "SYN-CUSTOMER", "historical_out_degree": 1, "historical_in_degree": 2},
+      "receiver": {"account_id": "SYN-MERCHANT", "historical_in_degree": 2, "historical_out_degree": 2},
+      "relationships": [{"source": "SYN-CUSTOMER", "target": "SYN-MERCHANT"}],
+      "community": {"receiver_community_id": 2, "receiver_community_size": 12}
+    },
+    "ground_truth": {"decision": "LEGITIMATE", "pattern": "NONE", "risk_level": "LOW"}
+  }
+]

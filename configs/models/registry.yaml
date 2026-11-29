@@ -42,3 +42,11 @@ qwen:
   architecture: dense
   access: verify_checkpoint_access_before_training
   instruction_tuned: false
+llama31_8b:
+  family: llama3.1
+  parameters_b: 8
+  model_id: meta-llama/Llama-3.1-8B-Instruct
+  revision: main
+  architecture: dense
+  access: gated_or_license_acceptance_may_be_required
+  instruction_tuned: true
