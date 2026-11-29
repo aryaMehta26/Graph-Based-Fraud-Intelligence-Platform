@@ -74,11 +74,11 @@ def explainer():
     return WhyFlaggedExplainer(booster, FEATURES, threshold=0.5)
 
 
-def case_for(explainer, s=None, max_tokens=20000, **cfg):
-    s = s or store()
+def case_for(explainer, s=None, max_tokens=20000, rows=None, alert=ALERT, **cfg):
+    s = s or store(rows or ROWS)
     x = np.zeros(len(FEATURES), np.float32)
     x[1] = 2.0
-    case = CaseBuilder(s, explainer, "", BuilderConfig()).build("test", ALERT, x)
+    case = CaseBuilder(s, explainer, "", BuilderConfig()).build("test", alert, x)
     return Retriever(s, RetrievalConfig(max_tokens=max_tokens, **cfg)).apply(case), s
 
 
