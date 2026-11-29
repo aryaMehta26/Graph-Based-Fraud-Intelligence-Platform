@@ -84,8 +84,10 @@ def _load_replay_rows(limit: int = int(os.getenv("DATA298B_LIVE_ROWS", "200000")
     import xgboost as xgb
 
     # amount_bucket is stored pre-encoded with the training-time codes.
-    probabilities = _model.predict(xgb.DMatrix(batch[FEATURES].to_numpy("float32"), feature_names=FEATURES))
+    matrix = batch[FEATURES].to_numpy("float32")
+    probabilities = _model.predict(xgb.DMatrix(matrix, feature_names=FEATURES))
     calibrated = np.interp(probabilities, CALIBRATION["x"], CALIBRATION["y"]) if CALIBRATION else [None] * len(batch)
+    why_flagged = _why_flagged(matrix, probabilities)
     stamps = batch["Timestamp"].astype(str).str.replace(":", "").str.replace(" ", "T")
     display = batch[DISPLAY_COLUMNS].assign(Timestamp=batch["Timestamp"].map(lambda t: t.isoformat()))
     for index, (row, stamp, label) in enumerate(zip(display.to_dict("records"), stamps, batch[LABEL])):
@@ -101,12 +103,32 @@ def _load_replay_rows(limit: int = int(os.getenv("DATA298B_LIVE_ROWS", "200000")
             "review_threshold": REVIEW_THRESHOLD,
             "source": "replayed test transaction",
             "investigatable": probability >= REVIEW_THRESHOLD,
+            # Code-computed M4 SHAP reasons (src/aml/v3/why_flagged.py); alerts only.
+            "why_flagged": why_flagged.get(index, []),
             # Ground truth is only shown in the dashboard's evaluation mode; the model never sees it.
             LABEL: int(label),
         })
         _rows.append(payload)
         for key in ("src_acct", "dst_acct"):
             _rows_by_account.setdefault(str(payload[key]), []).append(index)
+
+
+def _why_flagged(matrix: np.ndarray, probabilities: np.ndarray) -> dict[int, list[dict]]:
+    """Top-5 M4 SHAP contributions in plain language for every row at or above the review threshold."""
+    alerts = np.flatnonzero(probabilities >= REVIEW_THRESHOLD)
+    if not len(alerts):
+        return {}
+    try:
+        from dataclasses import asdict
+
+        from src.aml.v3.why_flagged import WhyFlaggedExplainer
+
+        explainer = WhyFlaggedExplainer(_model, FEATURES, REVIEW_THRESHOLD, CALIBRATION or None)
+        explanations = explainer.explain(matrix[alerts], top_k=5)
+    except Exception as exc:  # the dashboard still works without explanations
+        print(f"why_flagged unavailable: {exc}", file=sys.stderr)
+        return {}
+    return {int(i): [asdict(c) for c in e.contributions] for i, e in zip(alerts, explanations)}
 
 
 def _load_model():

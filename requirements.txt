@@ -26,6 +26,9 @@ anthropic>=0.101.0
 # Experiment tracking (planned)
 mlflow>=2.10.0
 
+# Testing
+pytest>=8.0.0
+
 # 298B backend (optional for GPU training/local inference; evaluation runs on core deps)
 pyyaml>=6.0
 transformers>=4.45.0
