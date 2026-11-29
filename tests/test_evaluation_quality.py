@@ -4,6 +4,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 import pandas as pd
+import pytest
 
 from src.aml.report_guardrails import apply_report_guardrails
 from src.aml.bounded_retrieval import retrieve_cases
@@ -56,6 +57,13 @@ def test_confidence_cap_is_only_for_unsupported_suspicious_reports():
 
 
 def test_saved_prediction_evaluation_script_writes_separate_output(tmp_path):
+    # The saved four-model benchmark outputs are local, gitignored artifacts; skip on a clean checkout.
+    audit_dir = ROOT / "artifacts" / "final_benchmark" / "posthoc_audit"
+    needed = [audit_dir / f"{m}_audit.json" for m in ("ministral", "phi", "qwen", "gemma")]
+    needed.append(ROOT / "artifacts" / "final_benchmark" / "final_metrics_manifest.json")
+    missing = [str(p.relative_to(ROOT)) for p in needed if not p.exists()]
+    if missing:
+        pytest.skip(f"saved benchmark artifacts not present: {', '.join(missing)}")
     output = tmp_path / "evaluation_quality.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
