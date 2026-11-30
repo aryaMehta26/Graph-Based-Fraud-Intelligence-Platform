@@ -189,15 +189,24 @@ def main() -> int:
         model_kwargs["torch_dtype"] = torch.bfloat16
     elif cuda:
         model_kwargs["torch_dtype"] = torch.bfloat16
-    model = AutoModelForCausalLM.from_pretrained(args.model, **model_kwargs)
+    try:
+        model = AutoModelForCausalLM.from_pretrained(args.model, **model_kwargs)
+    except ValueError:  # image-text checkpoints (e.g. Gemma 4) without a causal-LM mapping
+        from transformers import AutoModelForImageTextToText
+        model = AutoModelForImageTextToText.from_pretrained(args.model, **model_kwargs)
     model.config.use_cache = False
+    # Multimodal checkpoints: adapt the language model only. "all-linear" would also wrap the vision
+    # tower, which we never use and which vLLM cannot load LoRA weights for.
+    multimodal = getattr(model.config, "vision_config", None) is not None
+    lora_targets = (r".*language_model.*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$"
+                    if multimodal else "all-linear")
     if qlora:
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
     else:
         model.gradient_checkpointing_enable()
         model.enable_input_require_grads()
     model = get_peft_model(model, LoraConfig(r=args.lora_r, lora_alpha=args.lora_alpha, lora_dropout=args.lora_dropout,
-                                             target_modules="all-linear", task_type="CAUSAL_LM"))
+                                             target_modules=lora_targets, task_type="CAUSAL_LM"))
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())
     print(f"model {args.model}@{args.revision}: trainable {trainable:,} of {total:,} parameters; "
@@ -250,7 +259,8 @@ def main() -> int:
         "train_loss": result.training_loss, "global_steps": result.global_step,
         "eval_loss": eval_metrics.get("eval_loss"),
         "eval_perplexity": math.exp(eval_metrics["eval_loss"]) if eval_metrics.get("eval_loss") is not None else None,
-        "log_history": trainer.state.log_history, "seconds": round(time.time() - t0, 1), "resumed_from": resume, "versions": versions(),
+        "log_history": trainer.state.log_history, "seconds": round(time.time() - t0, 1), "resumed_from": resume, "lora_targets": lora_targets,
+        "model_class": type(model.get_base_model()).__name__, "versions": versions(),
         "hardware": torch.cuda.get_device_name(0) if cuda else platform.machine(),
     }
     (args.out / "train_meta.json").write_text(json.dumps(meta, indent=2, default=str))
