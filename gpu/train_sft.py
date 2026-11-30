@@ -17,6 +17,10 @@ merged into the user turn, the same way at training and inference.
     python gpu/train_sft.py --model meta-llama/Llama-3.1-8B-Instruct --train .../sft_train.jsonl \
         --val .../sft_val.jsonl --out /vol/adapters/llama31-8b-v3 --epochs 2
 
+Checkpoints: every --save-steps optimizer steps into --out/checkpoints (last 2 kept). Starting the
+same command again resumes from the newest checkpoint, so a crash or timeout loses at most
+--save-steps steps. On Modal the volume is committed in the background, so checkpoints survive.
+
 Writes the LoRA adapter, the tokenizer and train_meta.json (model revision, data hashes, prompt
 version, package versions, losses) to --out.
 """
@@ -140,6 +144,7 @@ def main() -> int:
     ap.add_argument("--no-qlora", action="store_true", help="full-precision base (Mac dry run, or large GPUs)")
     ap.add_argument("--limit", type=int, help="use only the first N rows of each file (dry runs)")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--save-steps", type=int, default=20, help="checkpoint every N optimizer steps (0: never)")
     ap.add_argument("--mlflow", default="", help="MLflow tracking URI (empty: no logging)")
     ap.add_argument("--push-to-hub", default="", help="private HF repo id for the adapter (empty: do not push)")
     args = ap.parse_args()
@@ -208,7 +213,8 @@ def main() -> int:
         logging_steps=1 if args.max_steps and 0 < args.max_steps <= 50 else 10,
         eval_strategy="epoch" if val and args.max_steps < 0 else ("steps" if val else "no"),
         eval_steps=args.max_steps if val and args.max_steps > 0 else None,
-        save_strategy="no", bf16=cuda, gradient_checkpointing=not qlora, report_to=["mlflow"] if args.mlflow else [],
+        save_strategy="steps" if args.save_steps > 0 else "no", save_steps=args.save_steps or 500,
+        save_total_limit=2, bf16=cuda, gradient_checkpointing=not qlora, report_to=["mlflow"] if args.mlflow else [],
         seed=args.seed, remove_unused_columns=False, dataloader_num_workers=0,
     )
     if args.mlflow:
@@ -216,7 +222,11 @@ def main() -> int:
         os.environ.setdefault("MLFLOW_EXPERIMENT_NAME", "aml-investigator-sft")
     trainer = Trainer(model=model, args=targs, train_dataset=train, eval_dataset=val or None,
                       data_collator=Collator(tok.pad_token_id))
-    result = trainer.train()
+    ckpts = sorted((args.out / "checkpoints").glob("checkpoint-*"), key=lambda d: int(d.name.split("-")[-1]))
+    resume = str(ckpts[-1]) if ckpts else None
+    if resume:
+        print(f"resuming from {resume}", flush=True)
+    result = trainer.train(resume_from_checkpoint=resume)
     eval_metrics = trainer.evaluate() if val else {}
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -240,7 +250,7 @@ def main() -> int:
         "train_loss": result.training_loss, "global_steps": result.global_step,
         "eval_loss": eval_metrics.get("eval_loss"),
         "eval_perplexity": math.exp(eval_metrics["eval_loss"]) if eval_metrics.get("eval_loss") is not None else None,
-        "log_history": trainer.state.log_history, "seconds": round(time.time() - t0, 1), "versions": versions(),
+        "log_history": trainer.state.log_history, "seconds": round(time.time() - t0, 1), "resumed_from": resume, "versions": versions(),
         "hardware": torch.cuda.get_device_name(0) if cuda else platform.machine(),
     }
     (args.out / "train_meta.json").write_text(json.dumps(meta, indent=2, default=str))
