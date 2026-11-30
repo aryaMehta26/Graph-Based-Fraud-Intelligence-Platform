@@ -55,10 +55,11 @@ GPU_FOR = {"meta-llama/Llama-3.1-8B-Instruct": "A100-80GB", "google/gemma-4-31B-
 SERVE_EXTRA = {"google/gemma-4-31B-it": ["--quantization", "fp8", "--limit-mm-per-prompt", '{"image": 0}',
                                          "--max-num-seqs", "16"]}
 PRICE_PER_HOUR = {"A100-80GB": 2.50, "H100": 3.95}
-# hours per (action, gpu, model); training measured in the smoke test: Llama 8B QLoRA 38 s/step on A100-80GB
-HOURS = {("train", "A100-80GB", "llama"): 2.9, ("train", "H100", "llama"): 1.7, ("train", "H100", "gemma"): 7.0,
-         ("eval", "A100-80GB", "llama"): 0.3, ("eval", "H100", "llama"): 0.25, ("eval", "H100", "gemma"): 0.5,
-         ("smoke", "A100-80GB", "llama"): 0.4, ("smoke", "H100", "llama"): 0.3, ("smoke", "H100", "gemma"): 0.6}
+# hours per (action, gpu, model), measured: Llama 8B QLoRA 38 s/step on A100-80GB, 18.6 s/step on H100;
+# Gemma 4 31B QLoRA 132 s/step on H100 (2 epochs = 270 steps ~ 10 h; 1 epoch ~ 5 h)
+HOURS = {("train", "A100-80GB", "llama"): 2.9, ("train", "H100", "llama"): 1.7, ("train", "H100", "gemma"): 10.0,
+         ("eval", "A100-80GB", "llama"): 0.3, ("eval", "H100", "llama"): 0.25, ("eval", "H100", "gemma"): 0.4,
+         ("smoke", "A100-80GB", "llama"): 0.4, ("smoke", "H100", "llama"): 0.3, ("smoke", "H100", "gemma"): 1.1}
 
 _code = lambda img: (img.add_local_dir(REPO / "gpu", "/root/gpu")
                      .add_local_dir(REPO / "src", "/root/src")
@@ -91,7 +92,8 @@ def _run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True)
 
 
-@APP.function(image=TRAIN_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=10 * 3600)
+@APP.function(image=TRAIN_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=10 * 3600,
+              scaledown_window=10)  # release the GPU 10 s after the call returns
 def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_seq: int = 12288, limit: int = 0,
           data: str = "") -> dict:
     """data: '' for sft_{train,val}.jsonl, or a suffix such as 'dropout' for sft_{train,val}_dropout.jsonl."""
@@ -107,7 +109,8 @@ def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_se
     return json.loads(Path(out, "train_meta.json").read_text())
 
 
-@APP.function(image=VLLM_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=4 * 3600)
+@APP.function(image=VLLM_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=4 * 3600,
+              scaledown_window=10)
 def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: bool = False, max_len: int = 16384,
              hides: str = "") -> str:
     """Serve base (+ adapter) with vLLM and run scripts/v3/evaluate.py against it, once per entry of
