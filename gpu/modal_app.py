@@ -12,14 +12,19 @@ One-time setup (free):
     modal volume put aml-v3 artifacts/v3/cases/val_labels.jsonl /cases/val_labels.jsonl
     (test cases only on the day of the single final run, #50)
 
-Runs (cost: GPU per second; A100-80GB ~$2.50/h, H100 ~$3.95/h):
-    modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct            # dry: prints plan
+Plan only, free (plain Python, Modal is not contacted and no image is built):
+    python gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct
+
+Runs (cost: GPU per second, billed only while a function runs; A100-80GB ~$2.50/h, H100 ~$3.95/h):
     modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct --yes      # ~20 steps + dev_mini
     modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --yes
     modal run gpu/modal_app.py --action eval  --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --set dev --yes
 
-Results land on the volume (/vol/v3/results, /vol/v3/reports) and are copied back with
-    modal volume get aml-v3 /v3/results artifacts/v3/results_modal
+Results land on the volume (/vol/v3/results, /vol/v3/reports, /vol/adapters/<run>/train_meta.json).
+Copy them back and log them to MLflow on the laptop (Modal does not reach the laptop's MLflow):
+    modal volume get aml-v3 /v3 artifacts/v3/modal --force
+    modal volume get aml-v3 /adapters/<run>/train_meta.json artifacts/v3/modal/adapters/<run>/ --force
+    python scripts/v3/log_modal_results.py
 """
 from __future__ import annotations
 
@@ -35,7 +40,7 @@ REPO = Path(__file__).resolve().parents[1]
 APP = modal.App("aml-investigator-v3")
 VOLUME = modal.Volume.from_name("aml-v3", create_if_missing=True)  # lazy: nothing is created until a run starts
 HF_SECRET = modal.Secret.from_name("huggingface")
-GPU_FOR = {"meta-llama/Llama-3.1-8B-Instruct": "A100-80GB", "google/gemma-4-31B": "H100"}
+GPU_FOR = {"meta-llama/Llama-3.1-8B-Instruct": "A100-80GB", "google/gemma-4-31B-it": "H100"}  # instruction-tuned, Apache 2.0, not gated
 PRICE_PER_HOUR = {"A100-80GB": 2.50, "H100": 3.95}
 HOURS = {("train", "A100-80GB"): 2.0, ("train", "H100"): 7.0, ("eval", "A100-80GB"): 0.3, ("eval", "H100"): 0.5,
          ("smoke", "A100-80GB"): 0.3, ("smoke", "H100"): 0.6}
@@ -102,15 +107,20 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
     return Path("/vol/v3/results/dev_runs.json").read_text()
 
 
+def plan(action: str, model: str, run: str, eval_set: str) -> dict:
+    gpu = GPU_FOR.get(model, "A100-80GB")
+    hours = HOURS.get((action, gpu), 1.0)
+    return {"action": action, "model": model, "gpu": gpu, "run": run or ("smoke-" + model.split("/")[-1].lower()),
+            "eval_set": eval_set,
+            "estimate": f"~{hours:.1f} h on {gpu}, about ${hours * PRICE_PER_HOUR[gpu]:.0f} (+CPU/memory)"}
+
+
 @APP.local_entrypoint()
 def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct", run: str = "",
          set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False):
-    gpu = GPU_FOR.get(model, "A100-80GB")
-    run = run or ("smoke-" + model.split("/")[-1].lower())
-    hours = HOURS.get((action, gpu), 1.0)
-    plan = {"action": action, "model": model, "gpu": gpu, "run": run, "eval_set": set,
-            "estimate": f"~{hours:.1f} h on {gpu}, about ${hours * PRICE_PER_HOUR[gpu]:.0f} (+CPU/memory)"}
-    print(json.dumps(plan, indent=1))
+    p = plan(action, model, run, set)
+    gpu, run = p["gpu"], p["run"]
+    print(json.dumps(p, indent=1))
     if set == "test" and not final_test_run:
         raise SystemExit("the test set is frozen: only the single final run (#50) passes --final-test-run")
     if not yes:
@@ -127,3 +137,15 @@ def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct",
         print(evaluate.with_options(gpu=gpu).remote(model, run, set, final_test_run)[:2000])
     else:
         raise SystemExit(f"unknown action {action}")
+
+
+if __name__ == "__main__":  # free plan printer: python gpu/modal_app.py --action train --model ...
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--action", default="smoke")
+    ap.add_argument("--model", default="meta-llama/Llama-3.1-8B-Instruct")
+    ap.add_argument("--run", default="")
+    ap.add_argument("--set", default="dev_mini")
+    a = ap.parse_args()
+    print(json.dumps(plan(a.action, a.model, a.run, a.set), indent=1))
+    print("plan only; nothing was sent to Modal")
