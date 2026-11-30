@@ -22,6 +22,16 @@ from src.aml.v3.evaluation import RunConfig, log_mlflow  # noqa: E402
 from src.aml.v3.schemas import ResultsFile  # noqa: E402
 
 
+def _logged(run_name: str, uri: str, experiment: str = "aml-investigator-v3") -> bool:
+    """True when an evaluation run of this name is already in MLflow (a fresh download of the
+    results file from the volume does not carry the run ids)."""
+    import mlflow
+
+    mlflow.set_tracking_uri(uri)
+    exp = mlflow.get_experiment_by_name(experiment)
+    return bool(exp) and mlflow.search_runs([exp.experiment_id], filter_string=f"tags.mlflow.runName = '{run_name}'").shape[0] > 0
+
+
 def log_training(meta_path: Path, uri: str) -> str:
     import mlflow
 
@@ -51,7 +61,7 @@ def main() -> None:
         rf = ResultsFile.from_json(results_path.read_text())
         changed = False
         for r in rf.runs:
-            if r.mlflow_run_id:
+            if r.mlflow_run_id or _logged(r.name, uri):
                 continue
             reports = results_path.parent.parent / "reports" / f"{r.name}.jsonl"
             cfg = RunConfig(name=r.name, split=r.split, variant=r.variant, investigator="backend", model=r.model,
