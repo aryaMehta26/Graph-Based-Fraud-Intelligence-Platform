@@ -28,14 +28,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from src.aml.v3.evaluation import (ModelInvestigator, RulesInvestigator, RunConfig, always_supported_stub,  # noqa: E402
+from src.aml.v3.evaluation import (ModelInvestigator, RulesInvestigator, RunConfig, ScoreOnlyInvestigator,  # noqa: E402
+                                   always_supported_stub,
                                    case_ids_sha256, compute_metrics, file_sha256, git_commit, log_mlflow,
                                    rules_json_stub, run, run_result)
 from src.aml.v3.schemas import CaseV3, ResultsFile  # noqa: E402
 
 SHOW = ["laundering_kept_supported", "laundering_dismissed_not_supported", "false_positives_cleared",
         "false_positives_left_supported", "precision_supported", "f1_supported", "balanced_accuracy",
-        "abstention_rate", "pattern_accuracy_when_supported", "pattern_macro_f1", "target_verdict_accuracy",
+        "abstention_rate", "pattern_accuracy_when_supported", "pattern_macro_f1", "visible_pattern_accuracy", "target_verdict_accuracy",
         "citation_validity", "failed_verification_rate", "first_attempt_pass_rate", "retry_rate",
         "unparsable_output_rate", "analyst_review_rate", "latency_p50_s", "latency_p90_s"]
 
@@ -43,6 +44,9 @@ SHOW = ["laundering_kept_supported", "laundering_dismissed_not_supported", "fals
 def make_investigator(args):
     if args.investigator == "rules":
         return RulesInvestigator()
+    if args.investigator == "score-only":
+        fit = json.loads((ROOT / "data" / "v3" / "score_baseline.json").read_text())
+        return ScoreOnlyInvestigator(fit["low"], fit["high"])
     if args.investigator == "stub-always-supported":
         return ModelInvestigator("stub-always-supported", always_supported_stub, backend="stub", model="stub")
     if args.investigator == "backend":
@@ -59,7 +63,7 @@ def make_investigator(args):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--investigator", default="rules",
-                    choices=["rules", "stub-always-supported", "stub-rules-json", "backend"])
+                    choices=["rules", "score-only", "stub-always-supported", "stub-rules-json", "backend"])
     ap.add_argument("--backend", default="stub",
                     help="with --investigator backend: stub | transformers:<model>[@rev][,adapter=<dir>] | "
                          "openai:<base_url>,model=<name> | modal:<url>")
@@ -101,6 +105,12 @@ def main() -> int:
         manifest = case_ids_sha256(sorted(c.case_id for c in cases))
     else:
         manifest = set_manifest["hashes"]["case_content"]
+
+    # rubric targets (the same rubric as the SFT answers) for target-verdict and visible-pattern accuracy
+    from src.aml.v3.targets import eval_targets
+    for c in cases:
+        lab = labels[c.case_id]
+        labels[c.case_id] = {**lab, **eval_targets(c, bool(lab["is_laundering"]), lab.get("pattern"))}
 
     t0 = time.time()
     results = run(inv, cases, labels, workers=args.workers)

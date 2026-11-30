@@ -46,6 +46,47 @@ class RulesInvestigator:
 
 
 @dataclass
+class ScoreOnlyInvestigator:
+    """Control: the verdict comes from the detector score alone (two thresholds fitted on the SFT
+    training period). If an LLM does no better than this, it learned to re-threshold the score
+    instead of reading the evidence. The report body is the rules report, so it still verifies."""
+    low: float
+    high: float
+    name: str = "score-only"
+    variant: Optional[str] = None
+    model: Optional[str] = None
+    backend: str = "score"
+
+    def verdict(self, score: float) -> str:
+        return "SUPPORTED" if score >= self.high else "NOT_SUPPORTED" if score < self.low else "INSUFFICIENT_EVIDENCE"
+
+    def investigate(self, case: CaseV3) -> tuple[ReportV3, list[dict]]:
+        from .verifier import verify
+        report = rules_report(case)
+        v = self.verdict(case.detector.score)
+        pattern = report.assessment.pattern if v == "SUPPORTED" and report.assessment.pattern != "NONE" else \
+            ("EMERGING_UNKNOWN" if v == "SUPPORTED" else "NONE")
+        report.assessment.verdict, report.assessment.pattern = v, pattern
+        result = verify(case, report)
+        return report, [{"attempt": 1, "parsed": True, "hard": result.hard, "soft": result.soft}]
+
+
+def fit_score_thresholds(scores: Sequence[float], target_verdicts: Sequence[str], grid: int = 101) -> tuple[float, float, float]:
+    """(low, high, agreement): the two score cut-offs that best reproduce the target verdicts."""
+    s, t = np.asarray(scores, float), np.asarray(target_verdicts)
+    qs = np.unique(np.quantile(s, np.linspace(0, 1, grid)))
+    qs = np.append(qs, np.inf)
+    best = (0.0, 0.0, -1.0)
+    for i, lo in enumerate(qs):
+        for hi in qs[i:]:
+            pred = np.where(s >= hi, "SUPPORTED", np.where(s < lo, "NOT_SUPPORTED", "INSUFFICIENT_EVIDENCE"))
+            acc = float((pred == t).mean())
+            if acc > best[2]:
+                best = (float(lo), float(hi), acc)
+    return best
+
+
+@dataclass
 class ModelInvestigator:
     name: str
     generate: Callable[[CaseV3, Optional[str]], Any]
@@ -98,6 +139,7 @@ class CaseResult:
     report: ReportV3
     attempts: list[dict]
     latency_s: float
+    target_pattern: Optional[str] = None
 
     @property
     def verdict(self) -> str:
@@ -113,7 +155,8 @@ def run(investigator, cases: Sequence[CaseV3], labels: dict[str, dict],
         t0 = time.perf_counter()
         report, attempts = investigator.investigate(case)
         return CaseResult(case.case_id, bool(lab["is_laundering"]), lab.get("pattern"),
-                          lab.get("target_verdict"), report, attempts, time.perf_counter() - t0)
+                          lab.get("target_verdict"), report, attempts, time.perf_counter() - t0,
+                          lab.get("target_pattern"))
 
     if workers <= 1:
         results = []
@@ -148,6 +191,10 @@ def _arrays(results: Sequence[CaseResult]) -> dict[str, np.ndarray]:
         "true_pattern": np.array([r.pattern_label or "NONE" for r in results]),
         "has_target": np.array([r.target_verdict is not None for r in results]),
         "target_ok": np.array([r.target_verdict == r.verdict for r in results]),
+        # pattern against the rubric's visible pattern, on cases both the rubric and the report call SUPPORTED
+        "visible_both": np.array([r.target_verdict == "SUPPORTED" and r.verdict == "SUPPORTED" and r.target_pattern is not None
+                                  for r in results]),
+        "visible_ok": np.array([r.report.assessment.pattern == r.target_pattern for r in results]),
         "cite_valid": valid, "cite_total": valid + invalid,
         "failed": np.array(["failed_verification" in f for f in flags]),
         "review": np.array(["analyst_review_required" in f for f in flags]),
@@ -196,6 +243,7 @@ def _rates(a: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, float]:
         "abstention_rate": float(ins.mean()) if len(idx) else float("nan"),
         "pattern_accuracy_when_supported": _div((a["pattern_ok"][idx] & sup & doc).sum(), (sup & doc).sum()),
         "pattern_macro_f1": _macro_f1(a["true_pattern"][idx][doc], a["pred_pattern"][idx][doc]),
+        "visible_pattern_accuracy": _div((a["visible_ok"][idx] & a["visible_both"][idx]).sum(), a["visible_both"][idx].sum()),
         "target_verdict_accuracy": _div((a["target_ok"][idx] & a["has_target"][idx]).sum(), a["has_target"][idx].sum()),
         "citation_validity": _div(a["cite_valid"][idx].sum(), a["cite_total"][idx].sum()),
         "failed_verification_rate": float(a["failed"][idx].mean()),
@@ -226,12 +274,12 @@ def compute_metrics(results: Sequence[CaseResult], n_boot: int = 1000, seed: int
         "laundering": int(a["laundering"].sum()), "legitimate": int((~a["laundering"]).sum()),
         "supported": int(a["sup"].sum()), "documented_supported": int((a["sup"] & a["documented"]).sum()),
         "documented": int(a["documented"].sum()), "citations": int(a["cite_total"].sum()),
-        "targets": int(a["has_target"].sum()),
+        "targets": int(a["has_target"].sum()), "visible_both": int(a["visible_both"].sum()),
     }
     count_for = {
         "laundering_": "laundering", "false_positives_": "legitimate", "precision_supported": "supported",
         "f1_supported": "laundering", "pattern_accuracy": "documented_supported", "pattern_macro": "documented",
-        "citation": "citations", "target": "targets",
+        "citation": "citations", "target": "targets", "visible_pattern": "visible_both",
     }
     metrics: dict[str, Metric] = {}
     for k, value in full.items():
