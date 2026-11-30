@@ -1,0 +1,129 @@
+"""Modal wrappers for SFT training and vLLM evaluation of the v3 investigator (#48, #49, #50).
+
+Nothing here runs unless you call it, and every GPU call needs --yes: without it the entrypoint
+prints what it would run and a cost estimate, then stops.
+
+One-time setup (free):
+    modal secret create huggingface HF_TOKEN=<read/write token>      # never paste it into chat
+    modal volume create aml-v3
+    modal volume put aml-v3 artifacts/v3/sft/sft_train.jsonl /sft/sft_train.jsonl
+    modal volume put aml-v3 artifacts/v3/sft/sft_val.jsonl   /sft/sft_val.jsonl
+    modal volume put aml-v3 artifacts/v3/cases/val_cases.jsonl  /cases/val_cases.jsonl     # + _labels
+    modal volume put aml-v3 artifacts/v3/cases/val_labels.jsonl /cases/val_labels.jsonl
+    (test cases only on the day of the single final run, #50)
+
+Runs (cost: GPU per second; A100-80GB ~$2.50/h, H100 ~$3.95/h):
+    modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct            # dry: prints plan
+    modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct --yes      # ~20 steps + dev_mini
+    modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --yes
+    modal run gpu/modal_app.py --action eval  --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --set dev --yes
+
+Results land on the volume (/vol/v3/results, /vol/v3/reports) and are copied back with
+    modal volume get aml-v3 /v3/results artifacts/v3/results_modal
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import modal
+
+REPO = Path(__file__).resolve().parents[1]
+APP = modal.App("aml-investigator-v3")
+VOLUME = modal.Volume.from_name("aml-v3", create_if_missing=True)  # lazy: nothing is created until a run starts
+HF_SECRET = modal.Secret.from_name("huggingface")
+GPU_FOR = {"meta-llama/Llama-3.1-8B-Instruct": "A100-80GB", "google/gemma-4-31B": "H100"}
+PRICE_PER_HOUR = {"A100-80GB": 2.50, "H100": 3.95}
+HOURS = {("train", "A100-80GB"): 2.0, ("train", "H100"): 7.0, ("eval", "A100-80GB"): 0.3, ("eval", "H100"): 0.5,
+         ("smoke", "A100-80GB"): 0.3, ("smoke", "H100"): 0.6}
+
+_code = lambda img: (img.add_local_dir(REPO / "gpu", "/root/gpu")
+                     .add_local_dir(REPO / "src", "/root/src")
+                     .add_local_dir(REPO / "scripts" / "v3", "/root/scripts/v3")
+                     .add_local_dir(REPO / "data" / "v3", "/root/data/v3"))
+TRAIN_IMAGE = _code(modal.Image.debian_slim(python_version="3.11").pip_install(
+    "torch>=2.5", "transformers>=4.46", "peft>=0.13", "accelerate>=1.1", "bitsandbytes>=0.44", "huggingface_hub",
+    "mlflow-skinny", "numpy"))
+VLLM_IMAGE = _code(modal.Image.debian_slim(python_version="3.11").pip_install(
+    "vllm", "huggingface_hub", "numpy", "pandas", "pyarrow", "mlflow-skinny"))
+
+
+def _run(cmd: list[str]) -> None:
+    print("$", " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
+
+
+@APP.function(image=TRAIN_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=10 * 3600)
+def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_seq: int = 12288, limit: int = 0) -> dict:
+    out = f"/vol/adapters/{run}"
+    cmd = [sys.executable, "/root/gpu/train_sft.py", "--model", model, "--train", "/vol/sft/sft_train.jsonl",
+           "--val", "/vol/sft/sft_val.jsonl", "--out", out, "--epochs", str(epochs), "--max-steps", str(max_steps),
+           "--max-seq", str(max_seq)]
+    if limit:
+        cmd += ["--limit", str(limit)]
+    _run(cmd)
+    VOLUME.commit()
+    return json.loads(Path(out, "train_meta.json").read_text())
+
+
+@APP.function(image=VLLM_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=4 * 3600)
+def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: bool = False, max_len: int = 16384) -> str:
+    """Serve base (+ adapter) with vLLM and run scripts/v3/evaluate.py against it."""
+    adapter = f"/vol/adapters/{run}" if run and run != "base" else ""
+    serve = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--model", model, "--port", "8000",
+             "--max-model-len", str(max_len), "--served-model-name", "base"]
+    if adapter:
+        serve += ["--enable-lora", "--max-lora-rank", "64", "--lora-modules", f"aml={adapter}"]
+    server = subprocess.Popen(serve)
+    import urllib.request
+    for _ in range(180):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:8000/v1/models", timeout=2)
+            break
+        except Exception:
+            time.sleep(5)
+    else:
+        server.terminate()
+        raise RuntimeError("vLLM did not start")
+    name = f"{run or 'base'}_{eval_set}"
+    cmd = [sys.executable, "/root/scripts/v3/evaluate.py", "--set", eval_set, "--investigator", "backend",
+           "--backend", f"openai:http://127.0.0.1:8000/v1,model={'aml' if adapter else 'base'}",
+           "--name", name, "--cases", "/vol/cases", "--out", "/vol/v3", "--workers", "24"]
+    if final_test_run:
+        cmd.append("--final-test-run")
+    try:
+        _run(cmd)
+    finally:
+        server.terminate()
+    VOLUME.commit()
+    return Path("/vol/v3/results/dev_runs.json").read_text()
+
+
+@APP.local_entrypoint()
+def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct", run: str = "",
+         set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False):
+    gpu = GPU_FOR.get(model, "A100-80GB")
+    run = run or ("smoke-" + model.split("/")[-1].lower())
+    hours = HOURS.get((action, gpu), 1.0)
+    plan = {"action": action, "model": model, "gpu": gpu, "run": run, "eval_set": set,
+            "estimate": f"~{hours:.1f} h on {gpu}, about ${hours * PRICE_PER_HOUR[gpu]:.0f} (+CPU/memory)"}
+    print(json.dumps(plan, indent=1))
+    if set == "test" and not final_test_run:
+        raise SystemExit("the test set is frozen: only the single final run (#50) passes --final-test-run")
+    if not yes:
+        print("dry plan only: add --yes to start the GPU")
+        return
+    if action == "smoke":
+        meta = train.with_options(gpu=gpu).remote(model, run, max_steps=20, limit=64)
+        print("train:", {k: meta.get(k) for k in ("train_loss", "eval_loss", "global_steps", "seconds")})
+        print(evaluate.with_options(gpu=gpu).remote(model, run, "dev_mini")[:2000])
+    elif action == "train":
+        meta = train.with_options(gpu=gpu).remote(model, run, epochs=epochs)
+        print("train:", {k: meta.get(k) for k in ("train_loss", "eval_loss", "global_steps", "seconds")})
+    elif action == "eval":
+        print(evaluate.with_options(gpu=gpu).remote(model, run, set, final_test_run)[:2000])
+    else:
+        raise SystemExit(f"unknown action {action}")

@@ -105,16 +105,28 @@ class CaseResult:
 
 
 def run(investigator, cases: Sequence[CaseV3], labels: dict[str, dict],
-        progress: Optional[Callable[[int, int], None]] = None) -> list[CaseResult]:
-    results = []
-    for i, case in enumerate(cases):
+        progress: Optional[Callable[[int, int], None]] = None, workers: int = 1) -> list[CaseResult]:
+    """Investigate every case. With workers > 1 cases are sent concurrently (a vLLM server batches
+    them); results keep the input order and latency is still measured per case."""
+    def one(case: CaseV3) -> CaseResult:
         lab = labels[case.case_id]
         t0 = time.perf_counter()
         report, attempts = investigator.investigate(case)
-        results.append(CaseResult(case.case_id, bool(lab["is_laundering"]), lab.get("pattern"),
-                                  lab.get("target_verdict"), report, attempts, time.perf_counter() - t0))
-        if progress:
-            progress(i + 1, len(cases))
+        return CaseResult(case.case_id, bool(lab["is_laundering"]), lab.get("pattern"),
+                          lab.get("target_verdict"), report, attempts, time.perf_counter() - t0)
+
+    if workers <= 1:
+        results = []
+        for i, case in enumerate(cases):
+            results.append(one(case))
+            if progress:
+                progress(i + 1, len(cases))
+        return results
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(one, cases))
+    if progress:
+        progress(len(cases), len(cases))
     return results
 
 

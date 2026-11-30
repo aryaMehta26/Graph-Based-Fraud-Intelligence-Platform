@@ -73,6 +73,7 @@ def main() -> int:
     ap.add_argument("--variant", help="ablation variant A-E this run represents")
     ap.add_argument("--corrupt-first", type=float, default=0.0, help="stub-rules-json: share of first answers corrupted")
     ap.add_argument("--n-boot", type=int, default=1000)
+    ap.add_argument("--workers", type=int, default=1, help="cases sent concurrently (use ~16-32 against a vLLM server)")
     ap.add_argument("--cases", type=Path, default=ROOT / "artifacts" / "v3" / "cases")
     ap.add_argument("--out", type=Path, default=ROOT / "artifacts" / "v3")
     ap.add_argument("--results", default="dev_runs.json", help="results file name under artifacts/v3/results/")
@@ -102,11 +103,11 @@ def main() -> int:
         manifest = set_manifest["hashes"]["case_content"]
 
     t0 = time.time()
-    results = run(inv, cases, labels)
+    results = run(inv, cases, labels, workers=args.workers)
     metrics = compute_metrics(results, n_boot=args.n_boot, seed=args.seed)
     cfg = RunConfig(name=name, split=args.split, variant=variant, investigator=inv.name, model=inv.model,
                     backend=inv.backend, sample=args.sample, seed=args.seed, n_boot=args.n_boot,
-                    extra={"cases_file_sha256": file_sha256(cases_path), "corrupt_first": args.corrupt_first,
+                    extra={"cases_file_sha256": file_sha256(cases_path), "corrupt_first": args.corrupt_first, "workers": args.workers,
                            "eval_set": args.eval_set or ""})
     result = run_result(cfg, results, metrics, manifest, git_commit(ROOT))
 
