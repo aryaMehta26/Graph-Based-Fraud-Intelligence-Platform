@@ -89,6 +89,29 @@ def target_verdict(case: CaseV3, is_laundering: bool, pattern: Optional[str], cf
     return "INSUFFICIENT_EVIDENCE", "legitimate with suspicious-looking structure"
 
 
+def target_pattern(case: CaseV3, verdict: str, pattern: Optional[str], cfg: Optional[RuleConfig] = None,
+                   rules=None) -> str:
+    """The pattern the target answer names: the true IBM pattern unless the evidence contradicts it,
+    then the pattern the evidence shows; EMERGING_UNKNOWN for undocumented laundering; NONE unless SUPPORTED."""
+    if verdict != "SUPPORTED":
+        return "NONE"
+    if pattern is None:
+        return "EMERGING_UNKNOWN"
+    cfg = cfg or RuleConfig()
+    if structural_check(case, pattern, cfg) != "contradicts":
+        return pattern
+    if rules is None:
+        from .verifier import rules_report
+        rules = rules_report(case, cfg)
+    return rules.assessment.pattern if rules.assessment.pattern != "NONE" else "EMERGING_UNKNOWN"
+
+
+def eval_targets(case: CaseV3, is_laundering: bool, pattern: Optional[str], cfg: Optional[RuleConfig] = None) -> dict:
+    """Target verdict and pattern for scoring an evaluation case (the same rubric as the SFT answers)."""
+    verdict, reason = target_verdict(case, is_laundering, pattern, cfg)
+    return {"target_verdict": verdict, "target_pattern": target_pattern(case, verdict, pattern, cfg), "rubric_reason": reason}
+
+
 def _history_claims(case: CaseV3) -> list[dict[str, Any]]:
     ev = {e.id: e.data for e in case.evidence}
     out = []
@@ -156,12 +179,7 @@ def target_output(case: CaseV3, is_laundering: bool, pattern: Optional[str],
         contradicting.append(_claim(_relationship(s["pair_count"], s["reverse_count"]) +
                                     " The two accounts already have a relationship.", "ev_pair"))
     if verdict == "SUPPORTED":
-        if pattern is None:
-            chosen = "EMERGING_UNKNOWN"
-        elif structural_check(case, pattern, cfg) != "contradicts":
-            chosen = pattern
-        else:
-            chosen = rules.assessment.pattern if rules.assessment.pattern != "NONE" else "EMERGING_UNKNOWN"
+        chosen = target_pattern(case, verdict, pattern, cfg, rules)
         extra = _pattern_claim(case, chosen, s)
         supporting = ([extra] if extra and extra not in structural else []) + structural
         if not supporting:  # visible only through the pattern rule
