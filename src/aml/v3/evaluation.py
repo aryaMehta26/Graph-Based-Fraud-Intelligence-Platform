@@ -86,6 +86,37 @@ def fit_score_thresholds(scores: Sequence[float], target_verdicts: Sequence[str]
     return best
 
 
+HIDE_OPTIONS = ("score", "reasons")
+
+
+class _HiddenView(CaseV3):
+    """The same case with detector fields left out of the model's input (verification still sees them)."""
+    _hide: frozenset = frozenset()
+
+    def model_input(self) -> dict[str, Any]:
+        data = super().model_input()
+        if "score" in self._hide:
+            data["detector"] = {"model": self.detector.model, "decision": self.detector.decision}
+        if "reasons" in self._hide:
+            data.pop("why_flagged", None)
+        return data
+
+
+def hide_from_model(case: CaseV3, hide: Sequence[str]) -> CaseV3:
+    """A view of the case whose prompt omits the detector score ('score') and/or its SHAP reasons
+    ('reasons'). Used for the shortcut test and the no-score ablation; the verifier and the report
+    keep the full case, so why_flagged and the score still appear in the saved report."""
+    bad = set(hide) - set(HIDE_OPTIONS)
+    if bad:
+        raise ValueError(f"unknown hide option(s) {sorted(bad)}; use {HIDE_OPTIONS}")
+    if not hide:
+        return case
+    from dataclasses import fields as _fields
+    view = _HiddenView(**{f.name: getattr(case, f.name) for f in _fields(CaseV3)})
+    view._hide = frozenset(hide)
+    return view
+
+
 @dataclass
 class ModelInvestigator:
     name: str
@@ -94,10 +125,14 @@ class ModelInvestigator:
     model: Optional[str] = None
     backend: Optional[str] = None
     max_attempts: int = 2
+    hide: tuple = ()
 
     def investigate(self, case: CaseV3) -> tuple[ReportV3, list[dict]]:
-        return verify_with_retry(case, self.generate, self.max_attempts,
-                                 {"investigator": self.name, "model": self.model, "backend": self.backend})
+        generate = self.generate if not self.hide else \
+            (lambda c, feedback=None: self.generate(hide_from_model(c, self.hide), feedback))
+        return verify_with_retry(case, generate, self.max_attempts,
+                                 {"investigator": self.name, "model": self.model, "backend": self.backend,
+                                  "hidden_from_model": list(self.hide)})
 
 
 def always_supported_stub(case: CaseV3, feedback: Optional[str] = None) -> str:

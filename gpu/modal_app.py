@@ -19,6 +19,8 @@ Runs (cost: GPU per second, billed only while a function runs; A100-80GB ~$2.50/
     modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct --yes      # ~20 steps + dev_mini
     modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --gpu H100 --yes
     modal run gpu/modal_app.py --action eval  --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --set dev --yes
+    # shortcut test: same model, detector score (and reasons) hidden from the prompt, one server start
+    modal run gpu/modal_app.py --action eval ... --set dev --hides "score;score+reasons" --yes
 
 After every run check that nothing is left running (it should be empty):
     modal container list
@@ -96,8 +98,10 @@ def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_se
 
 
 @APP.function(image=VLLM_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=4 * 3600)
-def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: bool = False, max_len: int = 16384) -> str:
-    """Serve base (+ adapter) with vLLM and run scripts/v3/evaluate.py against it."""
+def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: bool = False, max_len: int = 16384,
+             hides: str = "") -> str:
+    """Serve base (+ adapter) with vLLM and run scripts/v3/evaluate.py against it, once per entry of
+    hides (';'-separated, '' = full case), all on one server start."""
     adapter = f"/vol/adapters/{run}" if run and run != "base" else ""
     serve = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--model", model, "--port", "8000",
              "--max-model-len", str(max_len), "--served-model-name", "base"]
@@ -114,14 +118,17 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
     else:
         _stop(server)
         raise RuntimeError("vLLM did not start")
-    name = f"{run or 'base'}_{eval_set}"
-    cmd = [sys.executable, "/root/scripts/v3/evaluate.py", "--set", eval_set, "--investigator", "backend",
-           "--backend", f"openai:http://127.0.0.1:8000/v1,model={'aml' if adapter else 'base'}",
-           "--name", name, "--cases", "/vol/cases", "--out", "/vol/v3", "--workers", "24"]
-    if final_test_run:
-        cmd.append("--final-test-run")
     try:
-        _run(cmd)
+        for hide in hides.split(";") if hides else [""]:
+            name = f"{run or 'base'}_{eval_set}" + (f"_hide-{hide.replace('+', '-')}" if hide else "")
+            cmd = [sys.executable, "/root/scripts/v3/evaluate.py", "--set", eval_set, "--investigator", "backend",
+                   "--backend", f"openai:http://127.0.0.1:8000/v1,model={'aml' if adapter else 'base'}",
+                   "--name", name, "--cases", "/vol/cases", "--out", "/vol/v3", "--workers", "24"]
+            if hide:
+                cmd += ["--hide", hide]
+            if final_test_run:
+                cmd.append("--final-test-run")
+            _run(cmd)
     finally:
         _stop(server)
     VOLUME.commit()
@@ -139,7 +146,8 @@ def plan(action: str, model: str, run: str, eval_set: str, gpu: str = "") -> dic
 
 @APP.local_entrypoint()
 def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct", run: str = "",
-         set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False, gpu: str = ""):
+         set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False, gpu: str = "",
+         hides: str = ""):
     p = plan(action, model, run, set, gpu)
     gpu, run = p["gpu"], p["run"]
     print(json.dumps(p, indent=1))
@@ -156,7 +164,7 @@ def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct",
         meta = train.with_options(gpu=gpu).remote(model, run, epochs=epochs)
         print("train:", {k: meta.get(k) for k in ("train_loss", "eval_loss", "global_steps", "seconds")})
     elif action == "eval":
-        print(evaluate.with_options(gpu=gpu).remote(model, run, set, final_test_run)[:2000])
+        print(evaluate.with_options(gpu=gpu).remote(model, run, set, final_test_run, hides=hides)[:2000])
     else:
         raise SystemExit(f"unknown action {action}")
 

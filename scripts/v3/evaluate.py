@@ -52,8 +52,9 @@ def make_investigator(args):
     if args.investigator == "backend":
         from src.aml.v3.backends import make_backend
         backend = make_backend(args.backend)
-        return ModelInvestigator(args.name_prefix or backend.name, backend.generate, model=backend.info.model,
-                                 backend=backend.info.name)
+        hide = tuple(h for h in (args.hide or "").replace("+", ",").split(",") if h)
+        name = (args.name_prefix or backend.name) + (f"-hide-{'-'.join(hide)}" if hide else "")
+        return ModelInvestigator(name, backend.generate, model=backend.info.model, backend=backend.info.name, hide=hide)
     if args.investigator == "stub-rules-json":
         return ModelInvestigator("stub-rules-json", rules_json_stub(args.corrupt_first, args.seed), backend="stub",
                                  model="stub")
@@ -67,6 +68,8 @@ def main() -> int:
     ap.add_argument("--backend", default="stub",
                     help="with --investigator backend: stub | transformers:<model>[@rev][,adapter=<dir>] | "
                          "openai:<base_url>,model=<name> | modal:<url>")
+    ap.add_argument("--hide", default="", help="with --investigator backend: leave detector fields out of the prompt: "
+                                                 "score | reasons | score+reasons (shortcut test / ablation)")
     ap.add_argument("--name-prefix", help="investigator name for backend runs (default: the backend kind)")
     ap.add_argument("--set", dest="eval_set", choices=["dev", "dev_mini", "test"],
                     help="evaluation set from data/v3/eval_sets/ (hash-checked); overrides --split")
@@ -118,6 +121,7 @@ def main() -> int:
     cfg = RunConfig(name=name, split=args.split, variant=variant, investigator=inv.name, model=inv.model,
                     backend=inv.backend, sample=args.sample, seed=args.seed, n_boot=args.n_boot,
                     extra={"cases_file_sha256": file_sha256(cases_path), "corrupt_first": args.corrupt_first, "workers": args.workers,
+                           "hidden_from_model": args.hide or "none",
                            "eval_set": args.eval_set or ""})
     result = run_result(cfg, results, metrics, manifest, git_commit(ROOT))
 
