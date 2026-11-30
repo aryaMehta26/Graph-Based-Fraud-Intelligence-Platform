@@ -20,6 +20,10 @@ Runs (cost: GPU per second, billed only while a function runs; A100-80GB ~$2.50/
     modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --gpu H100 --yes
     modal run gpu/modal_app.py --action eval  --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --set dev --yes
 
+After every run check that nothing is left running (it should be empty):
+    modal container list
+    modal app stop <app id> --yes        # if a container is still listed
+
 Results land on the volume (/vol/v3/results, /vol/v3/reports, /vol/adapters/<run>/train_meta.json).
 Copy them back and log them to MLflow on the laptop (Modal does not reach the laptop's MLflow):
     modal volume get aml-v3 /v3 artifacts/v3/modal --force
@@ -58,6 +62,21 @@ VLLM_IMAGE = _code(modal.Image.debian_slim(python_version="3.11").pip_install(
     "vllm", "huggingface_hub", "numpy", "pandas", "pyarrow", "mlflow-skinny"))
 
 
+def _stop(server: subprocess.Popen) -> None:
+    """Stop vLLM and its engine-core child; a surviving child keeps the GPU container (and billing) alive."""
+    import os
+    import signal
+    for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(server.pid, sig)
+            server.wait(timeout=wait)
+            return
+        except ProcessLookupError:
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def _run(cmd: list[str]) -> None:
     print("$", " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True)
@@ -84,7 +103,7 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
              "--max-model-len", str(max_len), "--served-model-name", "base"]
     if adapter:
         serve += ["--enable-lora", "--max-lora-rank", "64", "--lora-modules", f"aml={adapter}"]
-    server = subprocess.Popen(serve)
+    server = subprocess.Popen(serve, start_new_session=True)  # own process group: stop vLLM and its engine together
     import urllib.request
     for _ in range(180):
         try:
@@ -93,7 +112,7 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
         except Exception:
             time.sleep(5)
     else:
-        server.terminate()
+        _stop(server)
         raise RuntimeError("vLLM did not start")
     name = f"{run or 'base'}_{eval_set}"
     cmd = [sys.executable, "/root/scripts/v3/evaluate.py", "--set", eval_set, "--investigator", "backend",
@@ -104,7 +123,7 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
     try:
         _run(cmd)
     finally:
-        server.terminate()
+        _stop(server)
     VOLUME.commit()
     return Path("/vol/v3/results/dev_runs.json").read_text()
 
