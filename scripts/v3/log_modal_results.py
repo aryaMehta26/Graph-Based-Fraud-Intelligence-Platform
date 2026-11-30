@@ -44,16 +44,16 @@ def main() -> None:
     a = ap.parse_args()
     uri = os.getenv("MLFLOW_TRACKING_URI") or f"sqlite:///{(ROOT / 'artifacts' / 'v3' / 'mlflow' / 'mlflow.db').resolve()}"
     (ROOT / "artifacts" / "v3" / "mlflow").mkdir(parents=True, exist_ok=True)
-    for meta in sorted(a.dir.glob("adapters/*/train_meta.json")):
+    for meta in sorted(a.dir.rglob("adapters/*/train_meta.json")):
         rid = log_training(meta, uri)
         print(f"train {meta.parent.name}: " + (f"logged {rid}" if rid else "already logged"))
-    for results_path in sorted(a.dir.glob("results/*.json")):
+    for results_path in sorted(a.dir.rglob("results/*.json")):
         rf = ResultsFile.from_json(results_path.read_text())
         changed = False
         for r in rf.runs:
             if r.mlflow_run_id:
                 continue
-            reports = a.dir / "reports" / f"{r.name}.jsonl"
+            reports = results_path.parent.parent / "reports" / f"{r.name}.jsonl"
             cfg = RunConfig(name=r.name, split=r.split, variant=r.variant, investigator="backend", model=r.model,
                             backend=r.backend, extra={"source": "modal"})
             r.mlflow_run_id = log_mlflow(cfg, r, [p for p in (reports,) if p.exists()], uri)
