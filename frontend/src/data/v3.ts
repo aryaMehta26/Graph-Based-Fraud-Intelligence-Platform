@@ -1,0 +1,43 @@
+// Client for the v3 investigator endpoints of scripts/live_dashboard_api.py.
+const api = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '';
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(`${api}${path}`, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((body as { error?: string }).error || `API returned ${response.status}`);
+  return body as T;
+}
+
+export type V3Source = 'dev' | 'replay';
+export type V3Verdict = 'SUPPORTED' | 'NOT_SUPPORTED' | 'INSUFFICIENT_EVIDENCE';
+
+export type V3CaseRow = {
+  case_id: string; as_of: string; from: string; to: string; amount: number; currency: string; format: string;
+  score: number; rules: V3Verdict; is_laundering?: boolean; pattern?: string | null; target_verdict?: V3Verdict;
+  'llama-dropout'?: V3Verdict; 'llama-v3'?: V3Verdict;
+};
+
+export type V3Claim = { claim: string; evidence_ids: string[] };
+export type V3Report = {
+  case_id: string;
+  detector: { model: string; score: number; threshold: number; calibrated_probability?: number | null };
+  why_flagged: { detector_explanation: { feature: string; value: unknown; shap: number; plain: string }[]; behavioral_explanation: V3Claim[] };
+  assessment: { verdict: V3Verdict; pattern: string; risk_level: string };
+  supporting: V3Claim[]; contradicting: V3Claim[]; missing: string[]; recommended_actions: string[];
+  verification?: { final_verdict: V3Verdict; flags: string[]; citations_valid: number; citations_invalid: number; structural_check?: string };
+  provenance?: Record<string, unknown>;
+};
+export type V3ReportEntry = { label: string; report: V3Report; attempts: Record<string, unknown>[] | null; latency_s: number | null };
+export type V3Evidence = { id: string; kind: string; as_of: string; data: Record<string, unknown> };
+export type V3CaseDetail = {
+  case_id: string; source: V3Source;
+  case: { alert: Record<string, unknown>; detector: Record<string, unknown>; evidence: V3Evidence[] };
+  reports: Record<string, V3ReportEntry>;
+  label?: { is_laundering: boolean; pattern: string | null; target_verdict: V3Verdict; target_pattern: string; rubric_reason: string };
+};
+
+export const getV3Status = () => request<{ llm_enabled: boolean; saved_runs: Record<string, string>; replay_cases: number }>('/api/v3/status');
+export const getV3Cases = (source: V3Source) => request<{ items: V3CaseRow[] }>(`/api/v3/cases?source=${source}`);
+export const getV3Case = (id: string) => request<V3CaseDetail>(`/api/v3/case?id=${encodeURIComponent(id)}`);
+export const runV3 = (caseId: string, investigator: 'rules' | 'llm') => request<{ report: V3Report; attempts: Record<string, unknown>[]; latency_s: number }>(
+  '/api/v3/investigate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ case_id: caseId, investigator }) });

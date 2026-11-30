@@ -39,6 +39,8 @@ PORT = int(os.getenv("DATA298B_LIVE_API_PORT", "8765"))
 MODEL_ID = os.getenv("DATA298B_GEMMA_MODEL_ID", "google/gemma-4-31B")
 ADAPTER_DIR = os.getenv("DATA298B_GEMMA_ADAPTER_DIR", "")
 LIVE_GEMMA = os.getenv("DATA298B_LIVE_GEMMA", "0").lower() in {"1", "true", "yes"}
+# v3 investigator (case builder + verifier): built cases and saved reports under artifacts/v3
+V3_ARTIFACTS = Path(os.getenv("V3_ARTIFACTS", str(ROOT / "artifacts/v3")))
 
 META = json.loads(META_PATH.read_text()) if META_PATH.exists() else {}
 FEATURES = META.get("features", [])
@@ -60,6 +62,20 @@ _graph_cache: dict[tuple, dict] = {}
 _history: pd.DataFrame | None = None
 _history_by_account: dict[str, list[int]] = {}
 _history_complete: set[str] = set()
+_v3 = None
+
+
+def _v3_service():
+    """Created on first use; the replay alerts are matched to their prebuilt v3 cases once."""
+    global _v3
+    if _v3 is None:
+        from src.aml.v3.service import V3Service
+        service = V3Service(V3_ARTIFACTS, ROOT / "data/v3/eval_sets")
+        if not _rows:
+            _load_replay_rows()
+        service.load_replay([row for row in _rows if row.get("investigatable")])
+        _v3 = service
+    return _v3
 _model = None
 _gemma_backend = None
 
@@ -556,6 +572,27 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/live/model":
             self._send({**META, "calibration": {k: v for k, v in CALIBRATION.items() if k not in ("x", "y")}})
             return
+        if parsed.path.startswith("/api/v3/"):
+            try:
+                query = parse_qs(parsed.query)
+                service = _v3_service()
+                if parsed.path == "/api/v3/status":
+                    self._send(service.status())
+                elif parsed.path == "/api/v3/cases":
+                    self._send({"items": service.list_cases(query.get("source", ["dev"])[0])})
+                elif parsed.path == "/api/v3/case":
+                    self._send(service.case_detail(query["id"][0]))
+                elif parsed.path == "/api/v3/lookup":  # replay alert -> v3 case id
+                    alert = {k: query.get(k, [""])[0] for k in ("Timestamp", "src_acct", "dst_acct")}
+                    alert["Amount Paid"] = float(query.get("amount", ["0"])[0])
+                    self._send({"case_id": service.replay_case_id(alert)})
+                else:
+                    self._send({"error": "not_found"}, 404)
+            except KeyError as exc:
+                self._send({"error": str(exc)}, 404)
+            except Exception as exc:
+                self._send({"error": str(exc)}, 500)
+            return
         if parsed.path.startswith("/api/graph/"):
             try:
                 account_id = parsed.path.rsplit("/", 1)[-1]
@@ -568,6 +605,18 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "not_found"}, 404)
 
     def do_POST(self):  # noqa: N802
+        if self.path == "/api/v3/investigate":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length) or "{}")
+                self._send(_v3_service().investigate(payload["case_id"], payload.get("investigator", "rules")))
+            except KeyError as exc:
+                self._send({"error": str(exc)}, 404)
+            except RuntimeError as exc:
+                self._send({"error": str(exc)}, 503)
+            except Exception as exc:
+                self._send({"error": str(exc)}, 500)
+            return
         if self.path != "/api/live/investigate":
             self._send({"error": "not_found"}, 404)
             return
@@ -590,6 +639,12 @@ def main():
     print(f"Network and case history: {HISTORY_PATH} ({len(_history):,} rows, point in time)", flush=True)
     print(f"Replay rows scored: {len(_rows):,} ({sum(row['investigatable'] for row in _rows):,} alerts)", flush=True)
     print(f"Live Gemma enabled: {LIVE_GEMMA}", flush=True)
+    if V3_ARTIFACTS.exists():
+        service = _v3_service()
+        print(f"v3 investigator: {len(service.list_cases('dev'))} dev cases, {service.status()['replay_cases']} replay cases, "
+              f"LLM endpoint {'on' if service.status()['llm_enabled'] else 'off'}", flush=True)
+    else:
+        print(f"v3 investigator: {V3_ARTIFACTS} not found (run scripts/v3/build_cases.py)", flush=True)
     server.serve_forever()
 
 
