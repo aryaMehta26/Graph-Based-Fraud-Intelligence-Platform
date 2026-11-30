@@ -91,3 +91,15 @@ def test_run_result_goes_into_a_valid_results_file(explainer, tmp_path):
     got = mlflow.get_run(run_id)
     assert got.data.metrics["laundering_kept_supported"] == 1.0 and got.data.params["variant"] == "A"
     assert "false_positives_cleared_ci_low" in got.data.metrics
+
+
+def test_parallel_run_matches_sequential(explainer):
+    from test_retrieval import store
+    s = store()
+    cases = [case_for(explainer, s=s, alert=r)[0] for r in (17, 14, 4, 9, 8)]
+    labels = {c.case_id: {"is_laundering": i % 2 == 0, "pattern": None} for i, c in enumerate(cases)}
+    inv = ModelInvestigator("stub", rules_json_stub())
+    seq = run(inv, cases, labels)
+    par = run(inv, cases, labels, workers=4)
+    assert [r.case_id for r in par] == [c.case_id for c in cases]
+    assert [r.report.to_dict() for r in par] == [r.report.to_dict() for r in seq]
