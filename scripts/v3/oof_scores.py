@@ -73,6 +73,7 @@ def main() -> int:
     ap.add_argument("--rounds", type=int, default=None, help="trees per fold (default: the deployed booster's)")
     ap.add_argument("--out", type=Path, default=ROOT / "artifacts" / "v3" / "oof")
     ap.add_argument("--mlflow", action="store_true")
+    ap.add_argument("--save-models", action="store_true", help="also save each fold's booster (fold_<k>.json)")
     ap.add_argument("--min-fold", type=int, default=2,
                     help="first fold whose scores are used to pick SFT cases (fold 1 trains on one day only)")
     args = ap.parse_args()
@@ -103,6 +104,8 @@ def main() -> int:
         dtrain = xgb.QuantileDMatrix(X[:lo], label=y[:lo], feature_names=features)
         booster = xgb.train(PARAMS, dtrain, rounds)
         del dtrain
+        if args.save_models:
+            booster.save_model(str(args.out / f"fold_{k}.json"))  # used by #43 for out-of-fold SHAP
         p = booster.predict(xgb.DMatrix(X[lo:hi], feature_names=features))
         oof[lo:hi] = p
         yk = y[lo:hi]

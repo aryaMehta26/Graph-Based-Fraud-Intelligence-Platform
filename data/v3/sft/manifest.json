@@ -1,0 +1,115 @@
+{
+  "created_at": "2026-11-29T15:12:30",
+  "prompt_version": "investigator-prompt-v3.0",
+  "rubric": "target-rubric-v1",
+  "source": "training-period alerts by out-of-fold M4 (folds >= 2), Sep 4 - Sep 12",
+  "candidates": {
+    "alerts": 7048,
+    "laundering": 5770,
+    "legitimate": 1278
+  },
+  "selected": {
+    "cases": 2400,
+    "laundering": 1400,
+    "legitimate": 1000,
+    "laundering_per_pattern": {
+      "UNDOCUMENTED": 28,
+      "RANDOM": 171,
+      "BIPARTITE": 171,
+      "CYCLE": 171,
+      "FAN_IN": 171,
+      "STACK": 172,
+      "FAN_OUT": 172,
+      "GATHER_SCATTER": 172,
+      "SCATTER_GATHER": 172
+    }
+  },
+  "split": {
+    "train": 2160,
+    "val": 240,
+    "val_from": "2022-09-11T15:42:00",
+    "alert_period": [
+      "2022-09-04T17:13:00",
+      "2022-09-12T14:16:00"
+    ],
+    "rule": "last 10% of alerts by time"
+  },
+  "groups": {
+    "true_alert": 1400,
+    "look_alike": 1000
+  },
+  "target_verdicts": {
+    "SUPPORTED": 1071,
+    "NOT_SUPPORTED": 830,
+    "INSUFFICIENT_EVIDENCE": 499
+  },
+  "label_by_target_verdict": {
+    "laundering/SUPPORTED": 1071,
+    "laundering/NOT_SUPPORTED": 0,
+    "laundering/INSUFFICIENT_EVIDENCE": 329,
+    "legitimate/SUPPORTED": 0,
+    "legitimate/NOT_SUPPORTED": 830,
+    "legitimate/INSUFFICIENT_EVIDENCE": 170
+  },
+  "label_by_target_verdict_val": {
+    "laundering/SUPPORTED": 135,
+    "laundering/NOT_SUPPORTED": 0,
+    "laundering/INSUFFICIENT_EVIDENCE": 38,
+    "legitimate/SUPPORTED": 0,
+    "legitimate/NOT_SUPPORTED": 51,
+    "legitimate/INSUFFICIENT_EVIDENCE": 16
+  },
+  "rubric_reasons": {
+    "laundering with visible structure": 1071,
+    "legitimate, structure explained by an established relationship": 340,
+    "legitimate with suspicious-looking structure": 155,
+    "legitimate, no structure": 490,
+    "laundering without visible structure": 321,
+    "legitimate, account history missing": 15,
+    "laundering, account history missing": 8
+  },
+  "target_patterns": {
+    "FAN_IN": 194,
+    "NONE": 1329,
+    "RANDOM": 158,
+    "FAN_OUT": 227,
+    "STACK": 97,
+    "CYCLE": 91,
+    "GATHER_SCATTER": 106,
+    "BIPARTITE": 74,
+    "SCATTER_GATHER": 117,
+    "EMERGING_UNKNOWN": 7
+  },
+  "target_pattern_equals_label_when_supported": 0.8609,
+  "checks": {
+    "cases_with_leakage_errors": 0,
+    "targets_with_hard_verifier_failures": 0,
+    "target_soft_flags": {},
+    "max_abs_score_minus_oof": 8.584104915776436e-08
+  },
+  "tokens_estimate": {
+    "row_median": 5187,
+    "row_max": 6911,
+    "answer_median": 242,
+    "answer_max": 428
+  },
+  "hashes": {
+    "sft_train.jsonl": "sha256:9a61e6a4c4b458bacbb09baabbd4dcc598de95bbe9c630c7e5f4a78dc8c30882",
+    "sft_val.jsonl": "sha256:f1191ae7ce2532a9b03eef4b1c7f5449fb942659ea7515c1b13c8989d2427578",
+    "targets.jsonl": "sha256:b7979edf18571f6704303278259dd90cdb12bc99b5a959fc81c64bcabbc90c1c"
+  },
+  "inputs": {
+    "oof_scores": "sha256:fd43c2aa31607b74c52900db842696f45f487c5aed9b38db0f4d9b360b32203b",
+    "data": {
+      "train": "sha256:757a759eda82231c3da4754f7246bfccf87c844cef84aed8f00e01859658a483",
+      "val": "sha256:acfceb7c26b7185befff6de703cfca0a74b9427755ca303e5078613ce60db057",
+      "test": "sha256:48708740f6df7106315712a19ad09e350e5d9d64f6d2c673c4759a43ad75b9cc"
+    },
+    "fold_models": {
+      "fold_2": "sha256:35439f0a860f7333d04a351e5d2dceea44d42f1763e2839735ba94fa1d3c37fd",
+      "fold_3": "sha256:783705b498dcee6e304b9b9b2136ca4936c15b6f3d9421de5f6bf59de64d7320",
+      "fold_4": "sha256:9c91cca47dfb573cacdcd017aa89f0877ea36924a820d874d5b609087510101b"
+    }
+  },
+  "seed": 43
+}
