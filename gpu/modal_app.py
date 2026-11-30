@@ -22,7 +22,7 @@ Runs (cost: GPU per second, billed only while a function runs; A100-80GB ~$2.50/
 
 Results land on the volume (/vol/v3/results, /vol/v3/reports, /vol/adapters/<run>/train_meta.json).
 Copy them back and log them to MLflow on the laptop (Modal does not reach the laptop's MLflow):
-    modal volume get aml-v3 /v3 artifacts/v3/modal --force
+    modal volume get aml-v3 /v3 artifacts/v3/modal --force          (lands in artifacts/v3/modal/v3/)
     modal volume get aml-v3 /adapters/<run>/train_meta.json artifacts/v3/modal/adapters/<run>/ --force
     python scripts/v3/log_modal_results.py
 """
