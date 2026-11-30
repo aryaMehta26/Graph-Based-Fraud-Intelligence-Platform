@@ -19,6 +19,9 @@ Runs (cost: GPU per second, billed only while a function runs; A100-80GB ~$2.50/
     modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct --yes      # ~20 steps + dev_mini
     modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --gpu H100 --yes
     modal run gpu/modal_app.py --action eval  --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --set dev --yes
+    # score-dropout training set (build_sft_dropout.py), then evaluate with, and without, the score
+    modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3-dropout --data dropout --gpu H100 --yes
+    modal run gpu/modal_app.py --action eval ... --run llama31-8b-v3-dropout --set dev --hides ";score;score+reasons" --gpu H100 --yes
     # shortcut test: same model, detector score (and reasons) hidden from the prompt, one server start
     modal run gpu/modal_app.py --action eval ... --set dev --hides "score;score+reasons" --yes
 
@@ -85,10 +88,13 @@ def _run(cmd: list[str]) -> None:
 
 
 @APP.function(image=TRAIN_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=10 * 3600)
-def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_seq: int = 12288, limit: int = 0) -> dict:
+def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_seq: int = 12288, limit: int = 0,
+          data: str = "") -> dict:
+    """data: '' for sft_{train,val}.jsonl, or a suffix such as 'dropout' for sft_{train,val}_dropout.jsonl."""
     out = f"/vol/adapters/{run}"
-    cmd = [sys.executable, "/root/gpu/train_sft.py", "--model", model, "--train", "/vol/sft/sft_train.jsonl",
-           "--val", "/vol/sft/sft_val.jsonl", "--out", out, "--epochs", str(epochs), "--max-steps", str(max_steps),
+    tag = f"_{data}" if data else ""
+    cmd = [sys.executable, "/root/gpu/train_sft.py", "--model", model, "--train", f"/vol/sft/sft_train{tag}.jsonl",
+           "--val", f"/vol/sft/sft_val{tag}.jsonl", "--out", out, "--epochs", str(epochs), "--max-steps", str(max_steps),
            "--max-seq", str(max_seq)]
     if limit:
         cmd += ["--limit", str(limit)]
@@ -147,7 +153,7 @@ def plan(action: str, model: str, run: str, eval_set: str, gpu: str = "") -> dic
 @APP.local_entrypoint()
 def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct", run: str = "",
          set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False, gpu: str = "",
-         hides: str = ""):
+         hides: str = "", data: str = ""):
     p = plan(action, model, run, set, gpu)
     gpu, run = p["gpu"], p["run"]
     print(json.dumps(p, indent=1))
@@ -161,7 +167,7 @@ def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct",
         print("train:", {k: meta.get(k) for k in ("train_loss", "eval_loss", "global_steps", "seconds")})
         print(evaluate.with_options(gpu=gpu).remote(model, run, "dev_mini")[:2000])
     elif action == "train":
-        meta = train.with_options(gpu=gpu).remote(model, run, epochs=epochs)
+        meta = train.with_options(gpu=gpu).remote(model, run, epochs=epochs, data=data)
         print("train:", {k: meta.get(k) for k in ("train_loss", "eval_loss", "global_steps", "seconds")})
     elif action == "eval":
         print(evaluate.with_options(gpu=gpu).remote(model, run, set, final_test_run, hides=hides)[:2000])
