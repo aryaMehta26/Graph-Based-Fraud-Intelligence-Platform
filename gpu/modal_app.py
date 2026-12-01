@@ -19,6 +19,9 @@ Runs (cost: GPU per second, billed only while a function runs; A100-80GB ~$2.50/
     modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct --yes      # ~20 steps + dev_mini
     modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --gpu H100 --yes
     modal run gpu/modal_app.py --action eval  --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --set dev --yes
+    # score-dropout training set (build_sft_dropout.py), then evaluate with, and without, the score
+    modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3-dropout --data dropout --gpu H100 --yes
+    modal run gpu/modal_app.py --action eval ... --run llama31-8b-v3-dropout --set dev --hides ";score;score+reasons" --gpu H100 --yes
     # shortcut test: same model, detector score (and reasons) hidden from the prompt, one server start
     modal run gpu/modal_app.py --action eval ... --set dev --hides "score;score+reasons" --yes
 
@@ -47,6 +50,10 @@ APP = modal.App("aml-investigator-v3")
 VOLUME = modal.Volume.from_name("aml-v3", create_if_missing=True)  # lazy: nothing is created until a run starts
 HF_SECRET = modal.Secret.from_name("huggingface")
 GPU_FOR = {"meta-llama/Llama-3.1-8B-Instruct": "A100-80GB", "google/gemma-4-31B-it": "H100"}  # instruction-tuned, Apache 2.0, not gated
+# extra vLLM arguments per base model: Gemma 4 31B is served in fp8 (62 GB of bf16 weights would leave
+# little room for 7k-token cases on one 80 GB GPU) with image inputs switched off
+SERVE_EXTRA = {"google/gemma-4-31B-it": ["--quantization", "fp8", "--limit-mm-per-prompt", '{"image": 0}',
+                                         "--max-num-seqs", "16"]}
 PRICE_PER_HOUR = {"A100-80GB": 2.50, "H100": 3.95}
 # hours per (action, gpu, model); training measured in the smoke test: Llama 8B QLoRA 38 s/step on A100-80GB
 HOURS = {("train", "A100-80GB", "llama"): 2.9, ("train", "H100", "llama"): 1.7, ("train", "H100", "gemma"): 7.0,
@@ -85,10 +92,13 @@ def _run(cmd: list[str]) -> None:
 
 
 @APP.function(image=TRAIN_IMAGE, gpu="A100-80GB", volumes={"/vol": VOLUME}, secrets=[HF_SECRET], timeout=10 * 3600)
-def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_seq: int = 12288, limit: int = 0) -> dict:
+def train(model: str, run: str, epochs: float = 2.0, max_steps: int = -1, max_seq: int = 12288, limit: int = 0,
+          data: str = "") -> dict:
+    """data: '' for sft_{train,val}.jsonl, or a suffix such as 'dropout' for sft_{train,val}_dropout.jsonl."""
     out = f"/vol/adapters/{run}"
-    cmd = [sys.executable, "/root/gpu/train_sft.py", "--model", model, "--train", "/vol/sft/sft_train.jsonl",
-           "--val", "/vol/sft/sft_val.jsonl", "--out", out, "--epochs", str(epochs), "--max-steps", str(max_steps),
+    tag = f"_{data}" if data else ""
+    cmd = [sys.executable, "/root/gpu/train_sft.py", "--model", model, "--train", f"/vol/sft/sft_train{tag}.jsonl",
+           "--val", f"/vol/sft/sft_val{tag}.jsonl", "--out", out, "--epochs", str(epochs), "--max-steps", str(max_steps),
            "--max-seq", str(max_seq)]
     if limit:
         cmd += ["--limit", str(limit)]
@@ -104,7 +114,7 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
     hides (';'-separated, '' = full case), all on one server start."""
     adapter = f"/vol/adapters/{run}" if run and run != "base" else ""
     serve = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--model", model, "--port", "8000",
-             "--max-model-len", str(max_len), "--served-model-name", "base"]
+             "--max-model-len", str(max_len), "--served-model-name", "base"] + SERVE_EXTRA.get(model, [])
     if adapter:
         serve += ["--enable-lora", "--max-lora-rank", "64", "--lora-modules", f"aml={adapter}"]
     server = subprocess.Popen(serve, start_new_session=True)  # own process group: stop vLLM and its engine together
@@ -147,7 +157,7 @@ def plan(action: str, model: str, run: str, eval_set: str, gpu: str = "") -> dic
 @APP.local_entrypoint()
 def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct", run: str = "",
          set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False, gpu: str = "",
-         hides: str = ""):
+         hides: str = "", data: str = ""):
     p = plan(action, model, run, set, gpu)
     gpu, run = p["gpu"], p["run"]
     print(json.dumps(p, indent=1))
@@ -157,11 +167,11 @@ def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct",
         print("dry plan only: add --yes to start the GPU")
         return
     if action == "smoke":
-        meta = train.with_options(gpu=gpu).remote(model, run, max_steps=20, limit=64)
+        meta = train.with_options(gpu=gpu).remote(model, run, max_steps=20, limit=64, data=data)
         print("train:", {k: meta.get(k) for k in ("train_loss", "eval_loss", "global_steps", "seconds")})
         print(evaluate.with_options(gpu=gpu).remote(model, run, "dev_mini")[:2000])
     elif action == "train":
-        meta = train.with_options(gpu=gpu).remote(model, run, epochs=epochs)
+        meta = train.with_options(gpu=gpu).remote(model, run, epochs=epochs, data=data)
         print("train:", {k: meta.get(k) for k in ("train_loss", "eval_loss", "global_steps", "seconds")})
     elif action == "eval":
         print(evaluate.with_options(gpu=gpu).remote(model, run, set, final_test_run, hides=hides)[:2000])

@@ -77,3 +77,16 @@ def test_hide_from_model_removes_only_the_prompt_fields(explainer):
     # the saved report and the verifier still use the full case
     assert res.report.detector.score == case.detector.score and res.report.why_flagged.detector_explanation
     assert res.attempts[0]["hard"] == [] and res.report.provenance.get("hidden_from_model") == ["score", "reasons"]
+
+
+def test_dropout_views_are_deterministic_and_mixed():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("bsd", Path(__file__).resolve().parents[1] / "scripts/v3/build_sft_dropout.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ids = [f"train_T{i}" for i in range(4000)]
+    views = [mod.view_for(i) for i in ids]
+    assert views == [mod.view_for(i) for i in ids]
+    share = lambda v: views.count(v) / len(views)
+    assert 0.45 < share(()) < 0.55 and 0.2 < share(("score",)) < 0.3 and 0.2 < share(("score", "reasons")) < 0.3
