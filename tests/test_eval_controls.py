@@ -51,3 +51,29 @@ def test_visible_pattern_accuracy_counts_only_cases_both_call_supported(explaine
     assert m["visible_pattern_accuracy"].value == pytest.approx(0.5) and m["visible_pattern_accuracy"].n == 2
     assert m["pattern_accuracy_when_supported"].value == 0.0
     assert m["target_verdict_accuracy"].value == pytest.approx(2 / 3)
+
+
+def test_hide_from_model_removes_only_the_prompt_fields(explainer):
+    import json as _json
+    from src.aml.v3.evaluation import ModelInvestigator, hide_from_model, rules_json_stub
+    from src.aml.v3.prompt import messages_for
+    case, _ = case_for(explainer)
+    full = _json.dumps(messages_for(case))
+    no_score = messages_for(hide_from_model(case, ["score"]))[-1]["content"]
+    neither = messages_for(hide_from_model(case, ["score", "reasons"]))[-1]["content"]
+    score = f"{case.detector.score}"
+    assert score in full and score not in no_score and "why_flagged" in no_score
+    assert score not in neither and "why_flagged" not in neither and "ev_cycle" in neither
+    assert hide_from_model(case, []) is case
+    with pytest.raises(ValueError):
+        hide_from_model(case, ["evidence"])
+    seen = []
+    def stub(c, feedback=None):
+        seen.append(c.model_input())
+        return rules_json_stub()(c, feedback)
+    res = run(ModelInvestigator("hidden", stub, hide=("score", "reasons")), [case],
+              {case.case_id: {"is_laundering": True, "pattern": "CYCLE"}})[0]
+    assert "score" not in seen[0]["detector"] and "why_flagged" not in seen[0]
+    # the saved report and the verifier still use the full case
+    assert res.report.detector.score == case.detector.score and res.report.why_flagged.detector_explanation
+    assert res.attempts[0]["hard"] == [] and res.report.provenance.get("hidden_from_model") == ["score", "reasons"]
