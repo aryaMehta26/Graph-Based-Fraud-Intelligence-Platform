@@ -13,6 +13,27 @@
 
 ---
 
+## Current Status: DATA 298B final (Dec 2026)
+
+**Start here:** [`docs/v3/README.md`](docs/v3/README.md) explains the final investigator (v3): pipeline, decisions, results,
+known limits and where every file lives. [`docs/v3/REPRODUCE.md`](docs/v3/REPRODUCE.md) reproduces every number
+(no GPU needed for the reported tables). Model and dataset hashes: [`data/v3/model_registry.json`](data/v3/model_registry.json).
+
+- **Final investigator:** Llama 3.1 8B Instruct + LoRA adapter trained with score dropout (`llama31-8b-v3-dropout`), chosen on the dev set.
+- **Frozen test (500 real M4 alerts, Sep 15–17, run once, tag `final-test-v1`):** balanced accuracy **0.747** [0.702, 0.788]
+  vs rules 0.689 and detector-score-only 0.661; clears 77.5% of legitimate alerts; 100% valid citations; p90 latency 8.1 s.
+  Results: [`results/final_v3.json`](results/final_v3.json).
+- **Why v3 replaced the v2 Gemma selection:** the v2 benchmark (50 hand-picked cases, 40 laundering) rewarded always saying
+  "suspicious", and the v2 training data was laundering-only with label-derived features. v3 uses point-in-time cases, evidence-based
+  targets, a frozen test set and cited, verified reports. Gemma 4 31B was retrained in v3 and compared (test balanced accuracy 0.554).
+- **Code:** v3 lives in `src/aml/v3/`, `scripts/v3/`, `gpu/` (Modal training and serving) and the dashboard page
+  `frontend/src/pages/InvestigatorV3Page.tsx`. Feature work goes to `dev` through pull requests; `dev` is merged into `main` at checkpoints.
+- **Large files** (adapters, reports, cases, MLflow store) are on the team Drive in `DATA298B/v3_final`; inputs for rebuilding cases in
+  `DATA298B/v3_pipeline_inputs`.
+- **Open work:** live LLM endpoint (#51), dashboard (#54), tests (#55), MLflow hosting (#58), final report, slides and poster (#60–#62).
+
+---
+
 ## Why This Exists
 
 Banks lose **$3.1 trillion** to money laundering every year. Traditional fraud detection systems evaluate every transaction in isolation — one row, one decision. They cannot see the coordinated patterns that sophisticated laundering operations depend on:
@@ -118,6 +139,9 @@ Runs Neo4j GDS degree centrality on the full Account graph. Extracts `in_degree`
 Runs Louvain community detection on the Account graph. Assigns every account a `community_id` and computes `community_fraud_rate` — what fraction of that community's transactions are fraudulent. An account in a community with 42% fraud rate is not the same as one in a community with 0.1% fraud rate.
 
 ### Layer 4 — AML Investigation — Selected LLM
+
+> **Updated for the final (v3):** the investigator is now Llama 3.1 8B with a score-dropout adapter, evaluated on 400 dev and
+> 500 frozen test alerts; see [`docs/v3/README.md`](docs/v3/README.md). The text below describes the DATA 298B Demo 2 (v2) selection.
 
 The selected Gemma 4 31B AML fine-tuned model takes the investigation case produced by Layers 1–3 and produces a structured report. The frozen DATA 298B comparison evaluated Ministral, Phi-4, Qwen, and Gemma on the same integrated cases. Historical Claude outputs remain a 298A baseline only.
 
@@ -369,6 +393,16 @@ sync refuses to reset any target with more than 1,000,000 nodes. Without
 - [x] Evaluation framework: consistency (Jaccard), faithfulness, schema compliance
 - [x] Tested on 3 subgraph types: Smurfing, Layering Ring, Fan-Out
 - [x] All 4 variants meet consistency target (≥ 0.8 Jaccard)
+
+### Phase 5 — Investigator v3 (DATA 298B final) ✅
+
+- [x] Point-in-time case builder with leakage audit (no future rows, no label-derived fields)
+- [x] Out-of-fold detector scores on the training period; 2,400-case training set with evidence-based targets
+- [x] Dev set (400) and frozen test set (500) sampled from real M4 alerts
+- [x] GraphRAG evidence retrieval, citation verifier, retry and rules fallback
+- [x] Score-shortcut controls: score-only baseline, hidden-score views, score-dropout training
+- [x] Llama 3.1 8B and Gemma 4 31B trained on Modal; frozen test run once (tag `final-test-v1`)
+- [x] Investigator v3 dashboard page; reproduction guide and model registry
 
 ---
 
