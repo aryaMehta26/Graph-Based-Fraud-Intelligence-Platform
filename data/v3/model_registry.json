@@ -1,0 +1,88 @@
+{
+  "purpose": "Every model behind the v3 results, pinned by hash, with the data it was trained on, where it ran and where its files live (#59).",
+  "updated": "2026-12-01",
+  "drive_folder": "DATA298B/v3_final (README.md there lists a sha256 for every file)",
+  "mlflow_store": "artifacts/v3/mlflow_v3/mlflow.db (also on Drive: v3_final/mlflow); experiments aml-investigator-sft, aml-investigator-v3, aml-investigator-v3-final-test, m4-oof-train",
+  "detector": {
+    "name": "M4 XGBoost, leak-free pattern features (v2_leakfree)",
+    "files": {
+      "data/live/xgboost_v2_leakfree.json": "sha256:8c9ccec3f855772e35d4b12e99afad4578b44ac669f363bc5e4fa001bffeebb7",
+      "data/live/live_model.json": "sha256:b738f65acdd9713784ef5c71713a95b24d72c369fce325c001a95985549227be",
+      "data/live/calibration_v2_leakfree.json": "sha256:bd27589b9c6a432e7bb4ebaaac50dba61fdb0ae9add25082980902d402211d7c",
+      "data/live/history_v2_leakfree.parquet": "sha256:e1f4ff495fd3d8710d7819c7f7302ab111588d18b488fe96902d2b4d783fdcaa",
+      "data/live/replay_v2_leakfree.parquet": "sha256:5e9b3b0d487d93b395631f809e3576ac52fde6b5a1b1ae0420a2615ebe409550"
+    },
+    "review_threshold": 0.7733604311943054,
+    "high_threshold": 0.8991274237632751,
+    "threshold_source": "validation period (F1-optimal for review; 1,000 alerts/day for HIGH)",
+    "test_period_metrics": {"pr_auc": 0.5627, "roc_auc": 0.9854, "alerts_at_review": 2859, "precision_at_review": 0.7772, "recall_at_review": 0.4852},
+    "out_of_fold_scores": {
+      "file": "artifacts/v3/oof/train_oof_scores.npy",
+      "sha256": "sha256:fd43c2aa31607b74c52900db842696f45f487c5aed9b38db0f4d9b360b32203b",
+      "method": "5 forward-chaining folds over the training split (scripts/v3/oof_scores.py); used to pick realistic training alerts and to fit the score-only cut-off",
+      "mlflow_experiment": "m4-oof-train"
+    },
+    "note": "The other detector boosters (M1-M5 comparison) and their MLflow registration are #58."
+  },
+  "data": {
+    "cases": {"manifest": "artifacts/v3/cases/manifest.json", "manifest_sha256": "sha256:b66505b843c15b4b276130c95748d263490df90ba3f8fc9be7a0fa08a0c59a06", "builder": "case-builder-v3.0 (scripts/v3/build_cases.py)"},
+    "eval_sets": {
+      "dev": {"file": "data/v3/eval_sets/dev.json", "n": 400, "laundering": 327, "legitimate": 73, "period": "Sep 12-15 (validation split)", "case_content": "sha256:f25b5b7b07a0f88ea129377a208cd4db543c55d33f4803e62474e6ba11f917f1"},
+      "test": {"file": "data/v3/eval_sets/test.json", "n": 500, "laundering": 389, "legitimate": 111, "period": "Sep 15-17 (test split)", "frozen": true, "case_content": "sha256:9eecff4a85c6618d477a1cd515691523cd8cf569bbe5be44fddc062d5d71c148"}
+    },
+    "sft": {
+      "sft_train.jsonl": {"sha256": "sha256:9a61e6a4c4b458bacbb09baabbd4dcc598de95bbe9c630c7e5f4a78dc8c30882", "rows": 2160},
+      "sft_val.jsonl": {"sha256": "sha256:f1191ae7ce2532a9b03eef4b1c7f5449fb942659ea7515c1b13c8989d2427578", "rows": 240},
+      "sft_train_dropout.jsonl": {"sha256": "sha256:a22313b0ce75672f564a43f1fd15174f7dc2d700679b2445a5224331c1841bad", "rows": 2160},
+      "sft_val_dropout.jsonl": {"sha256": "sha256:fe1c053d024524111a39c0223461a086cff060be68dc2a59a9120a23f74e7a7d", "rows": 240},
+      "period": "Sep 4-12 (training split, out-of-fold scores)",
+      "builders": "scripts/v3/build_sft.py, scripts/v3/build_sft_dropout.py"
+    }
+  },
+  "investigators": {
+    "llama31-8b-v3-dropout": {
+      "final": true,
+      "base_model": "meta-llama/Llama-3.1-8B-Instruct",
+      "base_revision": "0e9e39f249a16976918f6564b8830bc894c89659",
+      "adapter_sha256": "0049da6a392aa90a499282170044a4526026e776b23358eba21c85caf2d552c2",
+      "method": "QLoRA 4-bit nf4, LoRA r16 alpha32 dropout 0.05, all linear layers, answer-only loss",
+      "training": {"data": "sft_train_dropout.jsonl", "epochs": 2, "steps": 270, "effective_batch": 16, "lr": 0.0002, "max_seq": 12288, "seed": 42,
+                   "train_loss": 0.0512, "val_loss": 0.0092, "gpu": "H100", "minutes": 86},
+      "modal_workspace": "prajwaldambalkar",
+      "mlflow_train_run": "607484ad7ff248b396bab9eaaa9db5bb",
+      "dev_balanced_accuracy": 0.736,
+      "test_balanced_accuracy": 0.747,
+      "drive": "v3_final/adapters/llama31-8b-v3-dropout"
+    },
+    "llama31-8b-v3": {
+      "base_model": "meta-llama/Llama-3.1-8B-Instruct",
+      "base_revision": "0e9e39f249a16976918f6564b8830bc894c89659",
+      "adapter_sha256": "928a948e4dceb671e7f226acbf979a0d13690f883381800db6868d9e3a5ffb37",
+      "method": "same as the final model",
+      "training": {"data": "sft_train.jsonl (score always shown)", "epochs": 2, "steps": 270, "effective_batch": 16, "lr": 0.0002, "max_seq": 12288, "seed": 42,
+                   "train_loss": 0.0508, "val_loss": 0.0090, "gpu": "H100", "minutes": 88},
+      "modal_workspace": "prajwaldambalkar",
+      "mlflow_train_run": "c2b9f685a95d4476b311b58793fded5a",
+      "dev_balanced_accuracy": 0.718,
+      "test_balanced_accuracy": 0.745,
+      "drive": "v3_final/adapters/llama31-8b-v3"
+    },
+    "gemma4-31b-v3-dropout": {
+      "base_model": "google/gemma-4-31B-it",
+      "base_revision": "842da3794eaa0b77d5f08bae87a17459d91ff475",
+      "adapter_sha256": "2ece53539e253f36f26bd4e49fa4151f4c42ca300c1cc4e0e6474c7d61f05eda",
+      "method": "QLoRA 4-bit nf4, LoRA r16 alpha32 dropout 0.05 on the language model only (vision tower untouched); served in fp8 with image inputs off",
+      "training": {"data": "sft_train_dropout.jsonl", "epochs": 1, "steps": 135, "effective_batch": 16, "lr": 0.0002, "max_seq": 12288, "seed": 42,
+                   "train_loss": 0.0106, "val_loss": 0.0119, "gpu": "H100", "gpu_seconds": 8628,
+                   "attempts": "out of memory at step 25 (fixed with expandable CUDA segments), cancelled at step 91, resumed from checkpoint 80"},
+      "modal_workspace": "keith-79",
+      "mlflow_train_run": "f505086e78534bcfa4826b2093e6a66b",
+      "dev_balanced_accuracy": 0.597,
+      "test_balanced_accuracy": 0.554,
+      "drive": "v3_final/adapters/gemma4-31b-v3-dropout"
+    },
+    "rules": {"kind": "variant A, deterministic (src/aml/v3/verifier.py rules_report)", "dev_balanced_accuracy": 0.681, "test_balanced_accuracy": 0.689},
+    "score-only": {"kind": "SUPPORTED if detector score >= 0.87435048 (data/v3/score_baseline.json, fitted on SFT train)", "dev_balanced_accuracy": 0.643, "test_balanced_accuracy": 0.661}
+  },
+  "frozen_test": {"plan": "data/v3/final_test_plan.json (commit e4c28ac)", "results": "results/final_v3.json (tag final-test-v1)", "modal_workspace": "prajwal-dambalkar"}
+}
