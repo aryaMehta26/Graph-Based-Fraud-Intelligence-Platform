@@ -1,0 +1,943 @@
+{
+  "created_at": "2026-12-01T13:49:21",
+  "frozen": false,
+  "notes": "Frozen test set (500 cases, Sep 15-17): the single final run (#50), 2026-12-01. Plan locked in data/v3/final_test_plan.json (commit e4c28ac). Llama entries rebuilt from their report files with scripts/v3/results_from_reports.py after parallel containers overwrote the shared results file; the rebuild reproduces the surviving Gemma entry exactly.",
+  "runs": [
+    {
+      "backend": "rules",
+      "dataset_manifest": "sha256:9eecff4a85c6618d477a1cd515691523cd8cf569bbe5be44fddc062d5d71c148",
+      "git_commit": "e4c28acc46fe6d0787a8ff9a614c3656dc227f91",
+      "metrics": {
+        "abstention_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "analyst_review_rate": {
+          "ci_high": 0.49,
+          "ci_low": 0.398,
+          "n": 500,
+          "value": 0.444
+        },
+        "balanced_accuracy": {
+          "ci_high": 0.738674,
+          "ci_low": 0.643193,
+          "n": 500,
+          "value": 0.689421
+        },
+        "citation_validity": {
+          "ci_high": 1.0,
+          "ci_low": 1.0,
+          "n": 1662,
+          "value": 1.0
+        },
+        "confusion_laundering_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 0.0
+        },
+        "confusion_laundering_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 140.0
+        },
+        "confusion_laundering_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 249.0
+        },
+        "confusion_legitimate_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 0.0
+        },
+        "confusion_legitimate_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 82.0
+        },
+        "confusion_legitimate_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 29.0
+        },
+        "f1_supported": {
+          "ci_high": 0.784598,
+          "ci_low": 0.709144,
+          "n": 389,
+          "value": 0.746627
+        },
+        "failed_verification_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "false_positives_cleared": {
+          "ci_high": 0.818203,
+          "ci_low": 0.657394,
+          "n": 111,
+          "value": 0.738739
+        },
+        "false_positives_insufficient": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 111,
+          "value": 0.0
+        },
+        "false_positives_left_supported": {
+          "ci_high": 0.342606,
+          "ci_low": 0.181797,
+          "n": 111,
+          "value": 0.261261
+        },
+        "first_attempt_pass_rate": {
+          "ci_high": 1.0,
+          "ci_low": 1.0,
+          "n": 500,
+          "value": 1.0
+        },
+        "latency_p50_s": {
+          "ci_high": 6.5e-05,
+          "ci_low": 6.3e-05,
+          "n": 500,
+          "value": 6.4e-05
+        },
+        "latency_p90_s": {
+          "ci_high": 0.00011,
+          "ci_low": 8.8e-05,
+          "n": 500,
+          "value": 9.4e-05
+        },
+        "laundering_dismissed_not_supported": {
+          "ci_high": 0.409245,
+          "ci_low": 0.308084,
+          "n": 389,
+          "value": 0.359897
+        },
+        "laundering_insufficient": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 389,
+          "value": 0.0
+        },
+        "laundering_kept_supported": {
+          "ci_high": 0.691916,
+          "ci_low": 0.590755,
+          "n": 389,
+          "value": 0.640103
+        },
+        "pattern_accuracy_when_supported": {
+          "ci_high": 0.405625,
+          "ci_low": 0.289157,
+          "n": 249,
+          "value": 0.345382
+        },
+        "pattern_macro_f1": {
+          "ci_high": 0.224356,
+          "ci_low": 0.163167,
+          "n": 389,
+          "value": 0.194489
+        },
+        "precision_supported": {
+          "ci_high": 0.930403,
+          "ci_low": 0.857615,
+          "n": 278,
+          "value": 0.895683
+        },
+        "retry_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "target_verdict_accuracy": {
+          "ci_high": 0.706,
+          "ci_low": 0.62,
+          "n": 500,
+          "value": 0.662
+        },
+        "unparsable_output_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "verifier_warning_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "visible_pattern_accuracy": {
+          "ci_high": 0.587785,
+          "ci_low": 0.463494,
+          "n": 249,
+          "value": 0.526104
+        }
+      },
+      "mlflow_run_id": null,
+      "model": null,
+      "n_cases": 500,
+      "name": "rules_test",
+      "split": "test",
+      "variant": "A"
+    },
+    {
+      "backend": "score",
+      "dataset_manifest": "sha256:9eecff4a85c6618d477a1cd515691523cd8cf569bbe5be44fddc062d5d71c148",
+      "git_commit": "e4c28acc46fe6d0787a8ff9a614c3656dc227f91",
+      "metrics": {
+        "abstention_rate": {
+          "ci_high": 0.26405,
+          "ci_low": 0.192,
+          "n": 500,
+          "value": 0.228
+        },
+        "analyst_review_rate": {
+          "ci_high": 0.538,
+          "ci_low": 0.448,
+          "n": 500,
+          "value": 0.496
+        },
+        "balanced_accuracy": {
+          "ci_high": 0.706049,
+          "ci_low": 0.611886,
+          "n": 500,
+          "value": 0.66112
+        },
+        "citation_validity": {
+          "ci_high": 1.0,
+          "ci_low": 1.0,
+          "n": 1662,
+          "value": 1.0
+        },
+        "confusion_laundering_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 92.0
+        },
+        "confusion_laundering_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 56.0
+        },
+        "confusion_laundering_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 241.0
+        },
+        "confusion_legitimate_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 22.0
+        },
+        "confusion_legitimate_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 78.0
+        },
+        "confusion_legitimate_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 11.0
+        },
+        "f1_supported": {
+          "ci_high": 0.790501,
+          "ci_low": 0.713574,
+          "n": 389,
+          "value": 0.75195
+        },
+        "failed_verification_rate": {
+          "ci_high": 0.26405,
+          "ci_low": 0.192,
+          "n": 500,
+          "value": 0.228
+        },
+        "false_positives_cleared": {
+          "ci_high": 0.78073,
+          "ci_low": 0.619996,
+          "n": 111,
+          "value": 0.702703
+        },
+        "false_positives_insufficient": {
+          "ci_high": 0.274197,
+          "ci_low": 0.129622,
+          "n": 111,
+          "value": 0.198198
+        },
+        "false_positives_left_supported": {
+          "ci_high": 0.160714,
+          "ci_low": 0.048065,
+          "n": 111,
+          "value": 0.099099
+        },
+        "first_attempt_pass_rate": {
+          "ci_high": 0.808,
+          "ci_low": 0.73595,
+          "n": 500,
+          "value": 0.772
+        },
+        "latency_p50_s": {
+          "ci_high": 0.000117,
+          "ci_low": 0.000112,
+          "n": 500,
+          "value": 0.000115
+        },
+        "latency_p90_s": {
+          "ci_high": 0.000208,
+          "ci_low": 0.000163,
+          "n": 500,
+          "value": 0.000176
+        },
+        "laundering_dismissed_not_supported": {
+          "ci_high": 0.177083,
+          "ci_low": 0.109038,
+          "n": 389,
+          "value": 0.143959
+        },
+        "laundering_insufficient": {
+          "ci_high": 0.279073,
+          "ci_low": 0.195486,
+          "n": 389,
+          "value": 0.236504
+        },
+        "laundering_kept_supported": {
+          "ci_high": 0.670951,
+          "ci_low": 0.570694,
+          "n": 389,
+          "value": 0.619537
+        },
+        "pattern_accuracy_when_supported": {
+          "ci_high": 0.406792,
+          "ci_low": 0.286276,
+          "n": 241,
+          "value": 0.344398
+        },
+        "pattern_macro_f1": {
+          "ci_high": 0.221136,
+          "ci_low": 0.159726,
+          "n": 389,
+          "value": 0.192276
+        },
+        "precision_supported": {
+          "ci_high": 0.980086,
+          "ci_low": 0.929406,
+          "n": 252,
+          "value": 0.956349
+        },
+        "retry_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "target_verdict_accuracy": {
+          "ci_high": 0.796,
+          "ci_low": 0.718,
+          "n": 500,
+          "value": 0.756
+        },
+        "unparsable_output_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "verifier_warning_rate": {
+          "ci_high": 0.288,
+          "ci_low": 0.212,
+          "n": 500,
+          "value": 0.25
+        },
+        "visible_pattern_accuracy": {
+          "ci_high": 0.582346,
+          "ci_low": 0.458861,
+          "n": 241,
+          "value": 0.522822
+        }
+      },
+      "mlflow_run_id": null,
+      "model": null,
+      "n_cases": 500,
+      "name": "score-only_test",
+      "split": "test",
+      "variant": null
+    },
+    {
+      "backend": "openai",
+      "dataset_manifest": "sha256:9eecff4a85c6618d477a1cd515691523cd8cf569bbe5be44fddc062d5d71c148",
+      "git_commit": null,
+      "metrics": {
+        "abstention_rate": {
+          "ci_high": 0.26405,
+          "ci_low": 0.19195,
+          "n": 500,
+          "value": 0.228
+        },
+        "analyst_review_rate": {
+          "ci_high": 0.262,
+          "ci_low": 0.186,
+          "n": 500,
+          "value": 0.222
+        },
+        "balanced_accuracy": {
+          "ci_high": 0.605648,
+          "ci_low": 0.499947,
+          "n": 500,
+          "value": 0.553626
+        },
+        "citation_validity": {
+          "ci_high": 1.0,
+          "ci_low": 1.0,
+          "n": 1872,
+          "value": 1.0
+        },
+        "confusion_laundering_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 70.0
+        },
+        "confusion_laundering_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 60.0
+        },
+        "confusion_laundering_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 259.0
+        },
+        "confusion_legitimate_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 44.0
+        },
+        "confusion_legitimate_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 49.0
+        },
+        "confusion_legitimate_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 18.0
+        },
+        "f1_supported": {
+          "ci_high": 0.81074,
+          "ci_low": 0.740147,
+          "n": 389,
+          "value": 0.777778
+        },
+        "failed_verification_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "false_positives_cleared": {
+          "ci_high": 0.537815,
+          "ci_low": 0.349046,
+          "n": 111,
+          "value": 0.441441
+        },
+        "false_positives_insufficient": {
+          "ci_high": 0.486245,
+          "ci_low": 0.306097,
+          "n": 111,
+          "value": 0.396396
+        },
+        "false_positives_left_supported": {
+          "ci_high": 0.245475,
+          "ci_low": 0.097345,
+          "n": 111,
+          "value": 0.162162
+        },
+        "first_attempt_pass_rate": {
+          "ci_high": 1.0,
+          "ci_low": 0.994,
+          "n": 500,
+          "value": 0.998
+        },
+        "latency_p50_s": {
+          "ci_high": 22.176167,
+          "ci_low": 21.322904,
+          "n": 500,
+          "value": 21.791895
+        },
+        "latency_p90_s": {
+          "ci_high": 28.303375,
+          "ci_low": 26.588351,
+          "n": 500,
+          "value": 27.561647
+        },
+        "laundering_dismissed_not_supported": {
+          "ci_high": 0.192861,
+          "ci_low": 0.118091,
+          "n": 389,
+          "value": 0.154242
+        },
+        "laundering_insufficient": {
+          "ci_high": 0.21795,
+          "ci_low": 0.139835,
+          "n": 389,
+          "value": 0.179949
+        },
+        "laundering_kept_supported": {
+          "ci_high": 0.714295,
+          "ci_low": 0.617413,
+          "n": 389,
+          "value": 0.66581
+        },
+        "pattern_accuracy_when_supported": {
+          "ci_high": 0.38247,
+          "ci_low": 0.266654,
+          "n": 259,
+          "value": 0.324324
+        },
+        "pattern_macro_f1": {
+          "ci_high": 0.198689,
+          "ci_low": 0.141035,
+          "n": 389,
+          "value": 0.170718
+        },
+        "precision_supported": {
+          "ci_high": 0.961941,
+          "ci_low": 0.902156,
+          "n": 277,
+          "value": 0.935018
+        },
+        "retry_rate": {
+          "ci_high": 0.006,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.002
+        },
+        "target_verdict_accuracy": {
+          "ci_high": 0.736,
+          "ci_low": 0.654,
+          "n": 500,
+          "value": 0.694
+        },
+        "unparsable_output_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "verifier_warning_rate": {
+          "ci_high": 0.01,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.004
+        },
+        "visible_pattern_accuracy": {
+          "ci_high": 0.567103,
+          "ci_low": 0.44524,
+          "n": 245,
+          "value": 0.506122
+        }
+      },
+      "mlflow_run_id": null,
+      "model": "aml",
+      "n_cases": 500,
+      "name": "gemma4-31b-v3-dropout_test",
+      "split": "test",
+      "variant": null
+    },
+    {
+      "backend": "openai",
+      "dataset_manifest": "sha256:9eecff4a85c6618d477a1cd515691523cd8cf569bbe5be44fddc062d5d71c148",
+      "git_commit": null,
+      "metrics": {
+        "abstention_rate": {
+          "ci_high": 0.072,
+          "ci_low": 0.034,
+          "n": 500,
+          "value": 0.052
+        },
+        "analyst_review_rate": {
+          "ci_high": 0.426,
+          "ci_low": 0.336,
+          "n": 500,
+          "value": 0.382
+        },
+        "balanced_accuracy": {
+          "ci_high": 0.788414,
+          "ci_low": 0.701631,
+          "n": 500,
+          "value": 0.747285
+        },
+        "citation_validity": {
+          "ci_high": 1.0,
+          "ci_low": 1.0,
+          "n": 2232,
+          "value": 1.0
+        },
+        "confusion_laundering_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 18.0
+        },
+        "confusion_laundering_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 91.0
+        },
+        "confusion_laundering_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 280.0
+        },
+        "confusion_legitimate_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 8.0
+        },
+        "confusion_legitimate_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 86.0
+        },
+        "confusion_legitimate_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 17.0
+        },
+        "f1_supported": {
+          "ci_high": 0.845508,
+          "ci_low": 0.783296,
+          "n": 389,
+          "value": 0.816327
+        },
+        "failed_verification_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "false_positives_cleared": {
+          "ci_high": 0.849558,
+          "ci_low": 0.691589,
+          "n": 111,
+          "value": 0.774775
+        },
+        "false_positives_insufficient": {
+          "ci_high": 0.122642,
+          "ci_low": 0.027517,
+          "n": 111,
+          "value": 0.072072
+        },
+        "false_positives_left_supported": {
+          "ci_high": 0.2269,
+          "ci_low": 0.090872,
+          "n": 111,
+          "value": 0.153153
+        },
+        "first_attempt_pass_rate": {
+          "ci_high": 1.0,
+          "ci_low": 0.994,
+          "n": 500,
+          "value": 0.998
+        },
+        "latency_p50_s": {
+          "ci_high": 6.47885,
+          "ci_low": 6.0938,
+          "n": 500,
+          "value": 6.31955
+        },
+        "latency_p90_s": {
+          "ci_high": 8.95071,
+          "ci_low": 7.68712,
+          "n": 500,
+          "value": 8.05407
+        },
+        "laundering_dismissed_not_supported": {
+          "ci_high": 0.276385,
+          "ci_low": 0.192765,
+          "n": 389,
+          "value": 0.233933
+        },
+        "laundering_insufficient": {
+          "ci_high": 0.06813,
+          "ci_low": 0.027917,
+          "n": 389,
+          "value": 0.046272
+        },
+        "laundering_kept_supported": {
+          "ci_high": 0.763684,
+          "ci_low": 0.675412,
+          "n": 389,
+          "value": 0.719794
+        },
+        "pattern_accuracy_when_supported": {
+          "ci_high": 0.394206,
+          "ci_low": 0.287222,
+          "n": 280,
+          "value": 0.339286
+        },
+        "pattern_macro_f1": {
+          "ci_high": 0.23676,
+          "ci_low": 0.173266,
+          "n": 389,
+          "value": 0.205767
+        },
+        "precision_supported": {
+          "ci_high": 0.966669,
+          "ci_low": 0.914181,
+          "n": 297,
+          "value": 0.942761
+        },
+        "retry_rate": {
+          "ci_high": 0.006,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.002
+        },
+        "target_verdict_accuracy": {
+          "ci_high": 0.744,
+          "ci_low": 0.668,
+          "n": 500,
+          "value": 0.706
+        },
+        "unparsable_output_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "verifier_warning_rate": {
+          "ci_high": 0.042,
+          "ci_low": 0.014,
+          "n": 500,
+          "value": 0.028
+        },
+        "visible_pattern_accuracy": {
+          "ci_high": 0.584078,
+          "ci_low": 0.45977,
+          "n": 256,
+          "value": 0.523438
+        }
+      },
+      "mlflow_run_id": null,
+      "model": "meta-llama/Llama-3.1-8B-Instruct",
+      "n_cases": 500,
+      "name": "llama31-8b-v3-dropout_test",
+      "split": "test",
+      "variant": null
+    },
+    {
+      "backend": "openai",
+      "dataset_manifest": "sha256:9eecff4a85c6618d477a1cd515691523cd8cf569bbe5be44fddc062d5d71c148",
+      "git_commit": null,
+      "metrics": {
+        "abstention_rate": {
+          "ci_high": 0.078,
+          "ci_low": 0.038,
+          "n": 500,
+          "value": 0.056
+        },
+        "analyst_review_rate": {
+          "ci_high": 0.394,
+          "ci_low": 0.304,
+          "n": 500,
+          "value": 0.35
+        },
+        "balanced_accuracy": {
+          "ci_high": 0.792024,
+          "ci_low": 0.698364,
+          "n": 500,
+          "value": 0.744679
+        },
+        "citation_validity": {
+          "ci_high": 1.0,
+          "ci_low": 1.0,
+          "n": 2197,
+          "value": 1.0
+        },
+        "confusion_laundering_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 23.0
+        },
+        "confusion_laundering_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 67.0
+        },
+        "confusion_laundering_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 389,
+          "value": 299.0
+        },
+        "confusion_legitimate_INSUFFICIENT_EVIDENCE": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 5.0
+        },
+        "confusion_legitimate_NOT_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 80.0
+        },
+        "confusion_legitimate_SUPPORTED": {
+          "ci_high": null,
+          "ci_low": null,
+          "n": 111,
+          "value": 26.0
+        },
+        "f1_supported": {
+          "ci_high": 0.868032,
+          "ci_low": 0.809165,
+          "n": 389,
+          "value": 0.837535
+        },
+        "failed_verification_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "false_positives_cleared": {
+          "ci_high": 0.801918,
+          "ci_low": 0.639313,
+          "n": 111,
+          "value": 0.720721
+        },
+        "false_positives_insufficient": {
+          "ci_high": 0.084228,
+          "ci_low": 0.009259,
+          "n": 111,
+          "value": 0.045045
+        },
+        "false_positives_left_supported": {
+          "ci_high": 0.315836,
+          "ci_low": 0.155139,
+          "n": 111,
+          "value": 0.234234
+        },
+        "first_attempt_pass_rate": {
+          "ci_high": 1.0,
+          "ci_low": 1.0,
+          "n": 500,
+          "value": 1.0
+        },
+        "latency_p50_s": {
+          "ci_high": 6.413121,
+          "ci_low": 5.91595,
+          "n": 500,
+          "value": 6.1629
+        },
+        "latency_p90_s": {
+          "ci_high": 8.687688,
+          "ci_low": 7.7489,
+          "n": 500,
+          "value": 7.96415
+        },
+        "laundering_dismissed_not_supported": {
+          "ci_high": 0.211089,
+          "ci_low": 0.135063,
+          "n": 389,
+          "value": 0.172237
+        },
+        "laundering_insufficient": {
+          "ci_high": 0.083975,
+          "ci_low": 0.038062,
+          "n": 389,
+          "value": 0.059126
+        },
+        "laundering_kept_supported": {
+          "ci_high": 0.813314,
+          "ci_low": 0.727028,
+          "n": 389,
+          "value": 0.768638
+        },
+        "pattern_accuracy_when_supported": {
+          "ci_high": 0.371643,
+          "ci_low": 0.266003,
+          "n": 299,
+          "value": 0.317726
+        },
+        "pattern_macro_f1": {
+          "ci_high": 0.232808,
+          "ci_low": 0.169315,
+          "n": 389,
+          "value": 0.201886
+        },
+        "precision_supported": {
+          "ci_high": 0.948491,
+          "ci_low": 0.889875,
+          "n": 325,
+          "value": 0.92
+        },
+        "retry_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "target_verdict_accuracy": {
+          "ci_high": 0.764,
+          "ci_low": 0.69,
+          "n": 500,
+          "value": 0.726
+        },
+        "unparsable_output_rate": {
+          "ci_high": 0.0,
+          "ci_low": 0.0,
+          "n": 500,
+          "value": 0.0
+        },
+        "verifier_warning_rate": {
+          "ci_high": 0.076,
+          "ci_low": 0.036,
+          "n": 500,
+          "value": 0.056
+        },
+        "visible_pattern_accuracy": {
+          "ci_high": 0.58066,
+          "ci_low": 0.453487,
+          "n": 266,
+          "value": 0.518797
+        }
+      },
+      "mlflow_run_id": null,
+      "model": "meta-llama/Llama-3.1-8B-Instruct",
+      "n_cases": 500,
+      "name": "llama31-8b-v3_test",
+      "split": "test",
+      "variant": null
+    }
+  ],
+  "schema_version": "v3.0"
+}
