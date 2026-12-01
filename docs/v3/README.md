@@ -80,6 +80,6 @@ about 5% of SUPPORTED reports carry a verifier warning; the wording follows the 
 | Run the dashboard (v3 page) | Repo + `v3_final/cases` and `v3_final/reports/dev` (no logins) |
 | Recompute any table | Repo + `v3_final` (no GPU, ~1 min) |
 | Rebuild cases or training data | Repo + `v3_pipeline_inputs` + IBM AML `HI-Medium_Patterns.txt` (Kaggle) |
-| Train or evaluate a model | Your own Modal account + a Hugging Face token with the Llama 3.1 licence accepted, stored as the Modal secret `huggingface` |
+| Run a model live, or retrain (optional) | Your own Modal account + a Hugging Face token with the Llama 3.1 licence accepted, stored as the Modal secret `huggingface` |
 
 Open work: #51 live endpoint, #54 dashboard, #55 tests, #58 MLflow on DagsHub, #60–#62 report.

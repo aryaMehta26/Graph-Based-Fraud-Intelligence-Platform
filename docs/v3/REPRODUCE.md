@@ -1,6 +1,8 @@
 # Reproducing the v3 results (#59)
 
 Four levels, from one minute on a laptop to a full GPU rerun. Each level only needs what is listed for it.
+**Levels 1 and 2 reproduce every reported number without a GPU.** The saved adapters on Drive are the trained models and
+the saved reports are what they produced, so nobody needs to retrain anything. Level 4 is optional.
 Hashes for every model and dataset: [`data/v3/model_registry.json`](../../data/v3/model_registry.json).
 Context and results: [README.md](README.md).
 
@@ -48,15 +50,25 @@ export AML_PATTERN_FILE=/path/to/HI-Medium_Patterns.txt
 Check: the `case_content` and `labels` hashes in the rebuilt `data/v3/eval_sets/*.json` and the SFT file hashes match
 `data/v3/model_registry.json`.
 
-## Level 4: train and evaluate on GPU (Modal, paid or free credits)
-Needs a Modal account (`modal token new`), a Hugging Face token with the Llama 3.1 licence accepted, and:
+## Level 4 (optional): run models on GPU (Modal, paid or free credits)
+Only needed to see a model answer new cases live, or to retrain. Needs a Modal account (`modal token new`), a
+Hugging Face token with the Llama 3.1 licence accepted, and:
 ```bash
 modal secret create huggingface HF_TOKEN=<your token>        # type it in your own terminal
 modal volume create aml-v3
-modal volume put aml-v3 $V3/sft /sft
 modal volume put aml-v3 $V3/cases /cases
 ```
-Every command prints its plan and cost and does nothing on the GPU without `--yes`:
+Every command prints its plan and cost and does nothing on the GPU without `--yes`.
+
+**4a. Run the saved adapters (no training, ~10 min, ~$1).** Upload the adapter from Drive and evaluate it:
+```bash
+modal volume put aml-v3 $V3/adapters/llama31-8b-v3-dropout /adapters/llama31-8b-v3-dropout
+modal run --detach gpu/modal_app.py --action eval --model meta-llama/Llama-3.1-8B-Instruct \
+    --run llama31-8b-v3-dropout --set dev --gpu H100 --yes
+```
+The dev metrics come out within sampling noise of the saved ones; small differences come from GPU nondeterminism.
+
+**4b. Retrain (optional, ~$6 for Llama, ~$10 for Gemma).** Also upload the training data: `modal volume put aml-v3 $V3/sft /sft`.
 ```bash
 # final model: Llama 3.1 8B, score dropout, 2 epochs (~86 min on H100, ~$6)
 modal run --detach gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct \
@@ -70,8 +82,6 @@ Results land on the volume (`/v3/results`, `/v3/reports`, `/adapters/<run>`). Fe
 `modal volume get aml-v3 /v3 <dir>` and log them with `scripts/v3/log_modal_results.py --dir <dir>`.
 Training resumes from the newest checkpoint (every 20 steps) if a run stops. GPU training is not bit-for-bit
 deterministic, so a retrained adapter will differ slightly; the saved adapters are the ones behind the reported numbers.
-
-To use the saved adapters instead of training: `modal volume put aml-v3 $V3/adapters/<run> /adapters/<run>`.
 
 ## Dashboard with the saved results
 ```bash
