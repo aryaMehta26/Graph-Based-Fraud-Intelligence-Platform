@@ -67,7 +67,10 @@ _code = lambda img: (img.add_local_dir(REPO / "gpu", "/root/gpu")
                      .add_local_dir(REPO / "data" / "v3", "/root/data/v3"))
 TRAIN_IMAGE = _code(modal.Image.debian_slim(python_version="3.11").pip_install(
     "torch>=2.5", "transformers>=4.46", "peft>=0.13", "accelerate>=1.1", "bitsandbytes>=0.44", "huggingface_hub",
-    "mlflow-skinny", "numpy"))
+    "mlflow-skinny", "numpy")
+    # Gemma's 262k-token vocabulary makes the logits of a long case ~8 GB in one block; without expandable
+    # segments the run hit OOM at step 25 with 16 GB reserved but fragmented.
+    .env({"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}))
 VLLM_IMAGE = _code(modal.Image.debian_slim(python_version="3.11").pip_install(
     "vllm", "huggingface_hub", "numpy", "pandas", "pyarrow", "mlflow-skinny"))
 
