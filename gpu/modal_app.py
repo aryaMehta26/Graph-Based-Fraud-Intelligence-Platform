@@ -142,13 +142,13 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
                    "--name", name, "--cases", "/vol/cases", "--out", "/vol/v3", "--workers", "24"]
             if hide:
                 cmd += ["--hide", hide]
-            if final_test_run:
-                cmd.append("--final-test-run")
+            if final_test_run:  # frozen test results go to their own file, never into dev_runs.json
+                cmd += ["--final-test-run", "--results", "final_v3.json"]
             _run(cmd)
     finally:
         _stop(server)
     VOLUME.commit()
-    return Path("/vol/v3/results/dev_runs.json").read_text()
+    return Path("/vol/v3/results/" + ("final_v3.json" if final_test_run else "dev_runs.json")).read_text()
 
 
 def plan(action: str, model: str, run: str, eval_set: str, gpu: str = "") -> dict:
