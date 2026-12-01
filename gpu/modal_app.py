@@ -17,8 +17,12 @@ Plan only, free (plain Python, Modal is not contacted and no image is built):
 
 Runs (cost: GPU per second, billed only while a function runs; A100-80GB ~$2.50/h, H100 ~$3.95/h):
     modal run gpu/modal_app.py --action smoke --model meta-llama/Llama-3.1-8B-Instruct --yes      # ~20 steps + dev_mini
-    modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --yes
+    modal run gpu/modal_app.py --action train --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --gpu H100 --yes
     modal run gpu/modal_app.py --action eval  --model meta-llama/Llama-3.1-8B-Instruct --run llama31-8b-v3 --set dev --yes
+
+After every run check that nothing is left running (it should be empty):
+    modal container list
+    modal app stop <app id> --yes        # if a container is still listed
 
 Results land on the volume (/vol/v3/results, /vol/v3/reports, /vol/adapters/<run>/train_meta.json).
 Copy them back and log them to MLflow on the laptop (Modal does not reach the laptop's MLflow):
@@ -42,8 +46,10 @@ VOLUME = modal.Volume.from_name("aml-v3", create_if_missing=True)  # lazy: nothi
 HF_SECRET = modal.Secret.from_name("huggingface")
 GPU_FOR = {"meta-llama/Llama-3.1-8B-Instruct": "A100-80GB", "google/gemma-4-31B-it": "H100"}  # instruction-tuned, Apache 2.0, not gated
 PRICE_PER_HOUR = {"A100-80GB": 2.50, "H100": 3.95}
-HOURS = {("train", "A100-80GB"): 2.0, ("train", "H100"): 7.0, ("eval", "A100-80GB"): 0.3, ("eval", "H100"): 0.5,
-         ("smoke", "A100-80GB"): 0.3, ("smoke", "H100"): 0.6}
+# hours per (action, gpu, model); training measured in the smoke test: Llama 8B QLoRA 38 s/step on A100-80GB
+HOURS = {("train", "A100-80GB", "llama"): 2.9, ("train", "H100", "llama"): 1.7, ("train", "H100", "gemma"): 7.0,
+         ("eval", "A100-80GB", "llama"): 0.3, ("eval", "H100", "llama"): 0.25, ("eval", "H100", "gemma"): 0.5,
+         ("smoke", "A100-80GB", "llama"): 0.4, ("smoke", "H100", "llama"): 0.3, ("smoke", "H100", "gemma"): 0.6}
 
 _code = lambda img: (img.add_local_dir(REPO / "gpu", "/root/gpu")
                      .add_local_dir(REPO / "src", "/root/src")
@@ -54,6 +60,21 @@ TRAIN_IMAGE = _code(modal.Image.debian_slim(python_version="3.11").pip_install(
     "mlflow-skinny", "numpy"))
 VLLM_IMAGE = _code(modal.Image.debian_slim(python_version="3.11").pip_install(
     "vllm", "huggingface_hub", "numpy", "pandas", "pyarrow", "mlflow-skinny"))
+
+
+def _stop(server: subprocess.Popen) -> None:
+    """Stop vLLM and its engine-core child; a surviving child keeps the GPU container (and billing) alive."""
+    import os
+    import signal
+    for sig, wait in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(server.pid, sig)
+            server.wait(timeout=wait)
+            return
+        except ProcessLookupError:
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _run(cmd: list[str]) -> None:
@@ -82,7 +103,7 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
              "--max-model-len", str(max_len), "--served-model-name", "base"]
     if adapter:
         serve += ["--enable-lora", "--max-lora-rank", "64", "--lora-modules", f"aml={adapter}"]
-    server = subprocess.Popen(serve)
+    server = subprocess.Popen(serve, start_new_session=True)  # own process group: stop vLLM and its engine together
     import urllib.request
     for _ in range(180):
         try:
@@ -91,7 +112,7 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
         except Exception:
             time.sleep(5)
     else:
-        server.terminate()
+        _stop(server)
         raise RuntimeError("vLLM did not start")
     name = f"{run or 'base'}_{eval_set}"
     cmd = [sys.executable, "/root/scripts/v3/evaluate.py", "--set", eval_set, "--investigator", "backend",
@@ -102,14 +123,15 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
     try:
         _run(cmd)
     finally:
-        server.terminate()
+        _stop(server)
     VOLUME.commit()
     return Path("/vol/v3/results/dev_runs.json").read_text()
 
 
-def plan(action: str, model: str, run: str, eval_set: str) -> dict:
-    gpu = GPU_FOR.get(model, "A100-80GB")
-    hours = HOURS.get((action, gpu), 1.0)
+def plan(action: str, model: str, run: str, eval_set: str, gpu: str = "") -> dict:
+    gpu = gpu or GPU_FOR.get(model, "A100-80GB")
+    family = "gemma" if "gemma" in model.lower() else "llama"
+    hours = HOURS.get((action, gpu, family), 1.0)
     return {"action": action, "model": model, "gpu": gpu, "run": run or ("smoke-" + model.split("/")[-1].lower()),
             "eval_set": eval_set,
             "estimate": f"~{hours:.1f} h on {gpu}, about ${hours * PRICE_PER_HOUR[gpu]:.0f} (+CPU/memory)"}
@@ -117,8 +139,8 @@ def plan(action: str, model: str, run: str, eval_set: str) -> dict:
 
 @APP.local_entrypoint()
 def main(action: str = "smoke", model: str = "meta-llama/Llama-3.1-8B-Instruct", run: str = "",
-         set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False):
-    p = plan(action, model, run, set)
+         set: str = "dev_mini", epochs: float = 2.0, yes: bool = False, final_test_run: bool = False, gpu: str = ""):
+    p = plan(action, model, run, set, gpu)
     gpu, run = p["gpu"], p["run"]
     print(json.dumps(p, indent=1))
     if set == "test" and not final_test_run:
@@ -146,6 +168,7 @@ if __name__ == "__main__":  # free plan printer: python gpu/modal_app.py --actio
     ap.add_argument("--model", default="meta-llama/Llama-3.1-8B-Instruct")
     ap.add_argument("--run", default="")
     ap.add_argument("--set", default="dev_mini")
+    ap.add_argument("--gpu", default="", help="override the GPU (A100-80GB or H100)")
     a = ap.parse_args()
-    print(json.dumps(plan(a.action, a.model, a.run, a.set), indent=1))
+    print(json.dumps(plan(a.action, a.model, a.run, a.set, a.gpu), indent=1))
     print("plan only; nothing was sent to Modal")
