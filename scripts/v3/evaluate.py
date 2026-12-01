@@ -134,7 +134,9 @@ def main() -> int:
                                 "report": r.report.to_dict()}, separators=(",", ":")) + "\n")
     results_path = args.out / "results" / args.results
     rf = ResultsFile.from_json(results_path.read_text()) if results_path.exists() else \
-        ResultsFile(created_at=time.strftime("%Y-%m-%dT%H:%M:%S"), notes="Development runs (val/train). Not the frozen test results.")
+        ResultsFile(created_at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    notes="Frozen test set: the single final run (#50). Plan locked in data/v3/final_test_plan.json."
+                    if args.final_test_run else "Development runs (val/train). Not the frozen test results.")
     rf.runs = [x for x in rf.runs if x.name != name] + [result]
     if args.mlflow:
         uri = os.getenv("MLFLOW_TRACKING_URI") or f"sqlite:///{(args.out / 'mlflow' / 'mlflow.db').resolve()}"
