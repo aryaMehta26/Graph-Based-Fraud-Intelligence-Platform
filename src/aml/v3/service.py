@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from .case_view import case_view, priority
 from .evaluation import ModelInvestigator, RulesInvestigator
 from .schemas import CaseV3, ReportV3
 from .targets import eval_targets
@@ -51,7 +52,9 @@ class V3Service:
         self._replay: dict[str, CaseV3] = {}
         self._replay_keys: dict[tuple, str] = {}
         self._llm = None
+        self._chat = None
         self._rules = RulesInvestigator()
+        self.decisions_path = self.artifacts / "decisions.json"
 
     # ------------------------------------------------------------------ loading
     def _load_dev(self) -> None:
@@ -99,7 +102,7 @@ class V3Service:
         raise KeyError(f"unknown case {case_id}")
 
     def status(self) -> dict[str, Any]:
-        return {"llm_enabled": bool(self.llm_backend_spec), "saved_runs": {k: v[1] for k, v in SAVED_RUNS.items()},
+        return {"llm_enabled": bool(self.llm_backend_spec), "chat_enabled": bool(os.getenv("V3_CHAT_BACKEND")), "saved_runs": {k: v[1] for k, v in SAVED_RUNS.items()},
                 "replay_cases": len(self._replay)}
 
     def list_cases(self, source: str = "dev") -> list[dict[str, Any]]:
@@ -132,7 +135,10 @@ class V3Service:
                     d = saved[case_id]
                     reports[run] = {"label": SAVED_RUNS[run][1], "report": d["report"], "attempts": d["attempts"],
                                     "latency_s": d.get("latency_s")}
-        detail = {"case_id": case_id, "source": source, "case": case.model_input(), "reports": reports}
+        main = reports.get("llama-dropout") or reports["rules"]
+        detail = {"case_id": case_id, "source": source, "case": case.model_input(), "reports": reports,
+                  "primary": "llama-dropout" if "llama-dropout" in reports else "rules",
+                  "view": case_view(case, main["report"]), "decision": self.decisions().get(case_id)}
         if source == "dev":  # labels only for dev; the replay (test period) stays blind
             detail["label"] = {**self._labels[case_id], **self._targets[case_id]}
         return detail
@@ -154,6 +160,63 @@ class V3Service:
             raise ValueError(f"unknown investigator {investigator}")
         return {"case_id": case_id, "investigator": investigator, "report": report.to_dict(), "attempts": attempts,
                 "latency_s": round(time.perf_counter() - t0, 2)}
+
+
+    # ------------------------------------------------------------------ workflow
+    def queue(self, source: str = "dev") -> list[dict[str, Any]]:
+        """Alerts in the order an analyst should open them: investigator verdict, then risk, then score."""
+        rows = self.list_cases(source)
+        decisions = self.decisions()
+        for r in rows:
+            saved = self._saved.get("llama-dropout", {}).get(r["case_id"]) if source == "dev" else None
+            rep = saved["report"] if saved else self._rules.investigate(self._case(r["case_id"])[0])[0].to_dict()
+            r["verdict"] = rep["verification"]["final_verdict"] if rep.get("verification") else rep["assessment"]["verdict"]
+            r["risk"] = rep["assessment"]["risk_level"]
+            r["pattern"] = rep["assessment"]["pattern"] if r["verdict"] == "SUPPORTED" else None
+            r["verdict_by"] = "llama-dropout" if saved else "rules"
+            r["decision"] = (decisions.get(r["case_id"]) or {}).get("action")
+        rows.sort(key=lambda r: priority(r["verdict"], r["risk"], r["score"]))
+        return rows
+
+    def decisions(self) -> dict[str, dict]:
+        try:
+            return json.loads(self.decisions_path.read_text())
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def decide(self, case_id: str, action: str, note: str = "") -> dict[str, Any]:
+        if action not in ("escalate", "request_kyc", "monitor", "close"):
+            raise ValueError(f"unknown action {action}")
+        self._case(case_id)
+        with self._lock:
+            d = self.decisions()
+            d[case_id] = {"action": action, "note": note[:1000], "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+            self.decisions_path.write_text(json.dumps(d, indent=1))
+        return d[case_id]
+
+    def ask(self, case_id: str, question: str, history: Optional[list] = None) -> dict[str, Any]:
+        from .chat import ask
+        spec = os.getenv("V3_CHAT_BACKEND", "")
+        if not spec:
+            raise RuntimeError("questions are off: start the Modal server and set V3_CHAT_BACKEND")
+        if self._chat is None:
+            from .backends import _post
+            base, _, rest = spec.removeprefix("openai:").partition(",")
+            opts = dict(p.split("=", 1) for p in rest.split(",") if "=" in p)
+            url, model, key = base.rstrip("/") + "/chat/completions", opts.get("model", "base"), os.getenv("V3_API_KEY", "local")
+
+            def generate(msgs):
+                data = _post(url, {"model": model, "messages": msgs, "max_tokens": 320, "temperature": 0.0},
+                             {"Authorization": f"Bearer {key}"}, 300)
+                return data["choices"][0]["message"]["content"]
+            self._chat = generate
+        detail = self.case_detail(case_id)
+        case, _ = self._case(case_id)
+        report = detail["reports"][detail["primary"]]["report"]
+        t0 = time.perf_counter()
+        out = ask(self._chat, case, report, detail["view"]["normal_vs_now"], question, history)
+        out["latency_s"] = round(time.perf_counter() - t0, 2)
+        return out
 
 
 def report_summary(report: ReportV3) -> dict[str, Any]:

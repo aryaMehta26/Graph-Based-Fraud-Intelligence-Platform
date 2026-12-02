@@ -580,6 +580,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(service.status())
                 elif parsed.path == "/api/v3/cases":
                     self._send({"items": service.list_cases(query.get("source", ["dev"])[0])})
+                elif parsed.path == "/api/v3/queue":
+                    self._send({"items": service.queue(query.get("source", ["dev"])[0])})
                 elif parsed.path == "/api/v3/case":
                     self._send(service.case_detail(query["id"][0]))
                 elif parsed.path == "/api/v3/lookup":  # replay alert -> v3 case id
@@ -605,11 +607,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "not_found"}, 404)
 
     def do_POST(self):  # noqa: N802
-        if self.path == "/api/v3/investigate":
+        if self.path in ("/api/v3/investigate", "/api/v3/ask", "/api/v3/decision"):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length) or "{}")
-                self._send(_v3_service().investigate(payload["case_id"], payload.get("investigator", "rules")))
+                service = _v3_service()
+                if self.path == "/api/v3/ask":
+                    self._send(service.ask(payload["case_id"], payload["question"], payload.get("history")))
+                elif self.path == "/api/v3/decision":
+                    self._send(service.decide(payload["case_id"], payload["action"], payload.get("note", "")))
+                else:
+                    self._send(service.investigate(payload["case_id"], payload.get("investigator", "rules")))
             except KeyError as exc:
                 self._send({"error": str(exc)}, 404)
             except RuntimeError as exc:

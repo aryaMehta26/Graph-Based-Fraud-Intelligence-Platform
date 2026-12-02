@@ -41,3 +41,23 @@ export const getV3Cases = (source: V3Source) => request<{ items: V3CaseRow[] }>(
 export const getV3Case = (id: string) => request<V3CaseDetail>(`/api/v3/case?id=${encodeURIComponent(id)}`);
 export const runV3 = (caseId: string, investigator: 'rules' | 'llm') => request<{ report: V3Report; attempts: Record<string, unknown>[]; latency_s: number }>(
   '/api/v3/investigate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ case_id: caseId, investigator }) });
+
+// ---- case workflow (queue -> workspace -> decision -> outcomes)
+export type V3QueueRow = V3CaseRow & { verdict: V3Verdict; risk: string; pattern: string | null; verdict_by: string; decision: string | null };
+export type V3Check = { check: string; now: string; usual: string; status: 'unusual' | 'normal' | 'info'; evidence_id: string };
+export type V3Net = { nodes: { id: string; role: string }[]; edges: { from: string; to: string; amount: number; currency: string; time: string; evidence_id: string }[] };
+export type V3View = {
+  normal_vs_now: V3Check[]; next_steps: { step: string; evidence_id: string }[]; network: V3Net;
+  summary: { what_happened: string; why_flagged: string; what_is_unusual: string[]; investigator: string; unusual_count: number; checks: number };
+};
+export type V3Decision = { action: 'escalate' | 'request_kyc' | 'monitor' | 'close'; note: string; at: string };
+export type V3WorkCase = V3CaseDetail & { primary: string; view: V3View; decision: V3Decision | null };
+export type V3Answer = { answer: string; checks: { cited: string[]; invalid_citations: string[]; uncited: boolean; unknown_accounts: string[]; ungrounded_numbers: string[] }; latency_s: number };
+export type V3Turn = { role: 'user' | 'assistant'; content: string; meta?: V3Answer };
+
+const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export const getV3Queue = (source: V3Source) => request<{ items: V3QueueRow[] }>(`/api/v3/queue?source=${source}`);
+export const getV3WorkCase = (id: string) => request<V3WorkCase>(`/api/v3/case?id=${encodeURIComponent(id)}`);
+export const askV3 = (caseId: string, question: string, history: V3Turn[]) => post<V3Answer>('/api/v3/ask', { case_id: caseId, question, history: history.map(({ role, content }) => ({ role, content })) });
+export const decideV3 = (caseId: string, action: V3Decision['action'], note: string) => post<V3Decision>('/api/v3/decision', { case_id: caseId, action, note });
+export const getV3StatusFull = () => request<{ llm_enabled: boolean; chat_enabled: boolean; saved_runs: Record<string, string>; replay_cases: number }>('/api/v3/status');

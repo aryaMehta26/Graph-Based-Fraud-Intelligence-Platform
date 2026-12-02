@@ -1,0 +1,241 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import PageShell, { Panel } from '../components/PageShell';
+import { askV3, decideV3, getV3Queue, getV3StatusFull, getV3WorkCase, runV3, type V3Check, type V3Claim, type V3Decision, type V3Net, type V3QueueRow, type V3Report, type V3Source, type V3Turn, type V3WorkCase } from '../data/v3';
+
+// One alert, worked end to end: queue -> case workspace -> decision -> outcomes.
+// Every panel in the workspace points back to evidence ids, so clicking one highlights it everywhere.
+
+const VERDICT: Record<string, { text: string; style: string }> = {
+  SUPPORTED: { text: 'Likely laundering', style: 'bg-[#fff0f2] text-[#c81e3a] border-[#f7b7c2]' },
+  NOT_SUPPORTED: { text: 'Lower priority', style: 'bg-[#eef3f9] text-[#48658a] border-[#d5e1ee]' },
+  INSUFFICIENT_EVIDENCE: { text: 'Needs more info', style: 'bg-[#fff7e3] text-[#b45309] border-[#f4d39a]' },
+};
+const ACTIONS: { id: V3Decision['action']; label: string; style: string }[] = [
+  { id: 'escalate', label: 'Escalate / SAR', style: 'bg-[#c81e3a] text-white' },
+  { id: 'request_kyc', label: 'Request KYC', style: 'bg-[#b45309] text-white' },
+  { id: 'monitor', label: 'Monitor 7 days', style: 'bg-[#0877ff] text-white' },
+  { id: 'close', label: 'Close with reason', style: 'border border-[#c9d9ea] bg-white text-[#10233d]' },
+];
+const ACTION_TEXT: Record<string, string> = { escalate: 'Escalated', request_kyc: 'KYC requested', monitor: 'Monitoring', close: 'Closed' };
+const SUGGESTED = ['Is this normal for this sender?', 'What would make this legitimate?', 'Which account should I look at first, and why?', 'What is missing before I can decide?'];
+
+function Verdict({ v, small = false }: { v?: string; small?: boolean }) {
+  const s = VERDICT[v ?? ''] ?? { text: v ?? '—', style: 'bg-[#eef3f9] text-[#607590] border-[#dce7f2]' };
+  return <span className={`inline-flex whitespace-nowrap rounded-full border font-bold ${small ? 'px-2 py-0.5 text-[10px]' : 'px-3 py-1 text-xs'} ${s.style}`}>{s.text}</span>;
+}
+
+function Chip({ id, focus, onFocus }: { id: string; focus: string; onFocus: (id: string) => void }) {
+  return <button onClick={() => onFocus(focus === id ? '' : id)} className={`mr-1 mt-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] ${focus === id ? 'bg-[#0877ff] text-white' : 'bg-[#eaf3ff] text-[#0877ff] hover:bg-[#d6e8ff]'}`}>{id}</button>;
+}
+
+function Steps({ stage }: { stage: number }) {
+  const names = ['Alert queue', 'Case workspace', 'Decision', 'Outcomes'];
+  return <ol className="mb-4 flex flex-wrap gap-2 text-xs font-bold">{names.map((n, i) => <li key={n} className={`flex items-center gap-2 rounded-full px-3 py-1.5 ${i <= stage ? 'bg-[#10233d] text-white' : 'bg-white text-[#9eb2c9] border border-[#dce7f2]'}`}><span className={`grid size-5 place-items-center rounded-full text-[10px] ${i <= stage ? 'bg-[#0877ff]' : 'bg-[#eef3f9] text-[#607590]'}`}>{i + 1}</span>{n}</li>)}</ol>;
+}
+
+function Network({ net, focus, onFocus }: { net: V3Net; focus: string; onFocus: (id: string) => void }) {
+  const pos = useMemo(() => {
+    const groups: Record<string, string[]> = {};
+    net.nodes.forEach((n) => { (groups[n.role] ??= []).push(n.id); });
+    const p: Record<string, [number, number]> = {};
+    const spread = (ids: string[] | undefined, fn: (t: number, i: number) => [number, number]) => (ids ?? []).forEach((id, i, all) => { p[id] = fn(all.length === 1 ? 0.5 : i / (all.length - 1), i); });
+    spread(groups.sender, () => [190, 150]); spread(groups.receiver, () => [410, 150]);
+    spread(groups.sender_paid, (t) => [120 + t * 360, 38]);
+    spread(groups.receiver_paid_by, (t) => [120 + t * 360, 262]);
+    spread(groups.upstream, (t) => [48, 70 + t * 160]);
+    spread([...(groups.downstream ?? []), ...(groups.other ?? [])], (t) => [552, 60 + t * 180]);
+    return p;
+  }, [net]);
+  const short = (id: string) => (id.length > 9 ? id.slice(0, 8) + '…' : id);
+  const roleColor: Record<string, string> = { sender: '#c81e3a', receiver: '#10233d' };
+  return <svg viewBox="0 0 600 300" className="h-auto w-full" role="img" aria-label="Accounts around this alert">
+    <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#9eb2c9" /></marker>
+      <marker id="arrOn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#0877ff" /></marker></defs>
+    {net.edges.map((e, i) => {
+      const a = pos[e.from], b = pos[e.to]; if (!a || !b) return null;
+      const on = focus === e.evidence_id, alert = e.evidence_id === 'ev_alert';
+      const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
+      return <g key={i} onClick={() => onFocus(on ? '' : e.evidence_id)} className="cursor-pointer">
+        <title>{`${e.from} → ${e.to} · ${e.amount != null ? Number(e.amount).toLocaleString() : ''} ${e.currency ?? ''} · ${String(e.time ?? '').replace('T', ' ')} · ${e.evidence_id}`}</title>
+        <line x1={a[0] + dx / L * r} y1={a[1] + dy / L * r} x2={b[0] - dx / L * r} y2={b[1] - dy / L * r} stroke={on ? '#0877ff' : alert ? '#c81e3a' : '#c3d3e4'} strokeWidth={on || alert ? 2.5 : 1.4} markerEnd={`url(#${on ? 'arrOn' : 'arr'})`} />
+      </g>;
+    })}
+    {net.nodes.map((n) => { const p = pos[n.id]; if (!p) return null; const main = n.role === 'sender' || n.role === 'receiver';
+      return <g key={n.id}><circle cx={p[0]} cy={p[1]} r={main ? 20 : 13} fill={roleColor[n.role] ?? '#ffffff'} stroke={main ? '#ffffff' : '#9eb2c9'} strokeWidth="2" />
+        <text x={p[0]} y={p[1] + (main ? 34 : 26)} textAnchor="middle" fontSize="10" fill="#304a6b" style={{ paintOrder: 'stroke', stroke: '#fff', strokeWidth: 3 }}>{short(n.id)}{main ? (n.role === 'sender' ? ' (sender)' : ' (receiver)') : ''}</text></g>; })}
+  </svg>;
+}
+
+function NormalVsNow({ rows, focus, onFocus }: { rows: V3Check[]; focus: string; onFocus: (id: string) => void }) {
+  const dot = { unusual: 'bg-[#c81e3a]', normal: 'bg-[#10b981]', info: 'bg-[#c3d3e4]' };
+  return <table className="w-full text-left text-[13px]"><thead className="text-[10px] uppercase text-[#607590]"><tr><th className="py-1.5 pr-2">Check</th><th className="pr-2">This payment</th><th>Usual / context</th></tr></thead>
+    <tbody>{rows.map((r, i) => <tr key={i} onClick={() => onFocus(focus === r.evidence_id ? '' : r.evidence_id)} className={`cursor-pointer border-t border-[#eef3f9] align-top ${focus === r.evidence_id ? 'bg-[#eaf3ff]' : 'hover:bg-[#f5f9fd]'}`}>
+      <td className="py-2 pr-2"><span className={`mr-2 inline-block size-2 rounded-full ${dot[r.status]}`} />{r.check}</td>
+      <td className={`pr-2 ${r.status === 'unusual' ? 'font-bold text-[#c81e3a]' : 'text-[#10233d]'}`}>{r.now}</td>
+      <td className="text-[#607590]">{r.usual}</td></tr>)}</tbody></table>;
+}
+
+function Claims({ title, claims, focus, onFocus }: { title: string; claims: V3Claim[]; focus: string; onFocus: (id: string) => void }) {
+  return <div><p className="text-xs font-bold text-[#607590]">{title}</p>
+    {claims.length ? <ul className="mt-1 space-y-2">{claims.map((c, i) => <li key={i} className={`rounded-lg p-2 text-sm leading-5 text-[#304a6b] ${c.evidence_ids.includes(focus) ? 'bg-[#eaf3ff]' : ''}`}>{c.claim}<div>{c.evidence_ids.map((id) => <Chip key={id} id={id} focus={focus} onFocus={onFocus} />)}</div></li>)}</ul>
+      : <p className="mt-1 text-sm text-[#9eb2c9]">None</p>}</div>;
+}
+
+function Answer({ text, focus, onFocus }: { text: string; focus: string; onFocus: (id: string) => void }) {
+  const parts = text.split(/(\[(?:ev_[a-z0-9_]+|report)\])/g);
+  return <p className="whitespace-pre-wrap text-sm leading-6 text-[#10233d]">{parts.map((p, i) => { const m = p.match(/^\[(ev_[a-z0-9_]+|report)\]$/); return m ? <Chip key={i} id={m[1]} focus={focus} onFocus={onFocus} /> : <span key={i}>{p}</span>; })}</p>;
+}
+
+function Ask({ caseId, enabled, focus, onFocus }: { caseId: string; enabled: boolean; focus: string; onFocus: (id: string) => void }) {
+  const [turns, setTurns] = useState<V3Turn[]>([]);
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => { setTurns([]); setErr(''); }, [caseId]);
+  useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }); }, [turns, busy]);
+  const send = async (question: string) => {
+    if (!question.trim() || busy) return;
+    const history = turns; setTurns([...history, { role: 'user', content: question }]); setQ(''); setBusy(true); setErr('');
+    try { const a = await askV3(caseId, question, history); setTurns((t) => [...t, { role: 'assistant', content: a.answer, meta: a }]); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  return <Panel title="Ask about this case" className="mt-4">
+    <p className="-mt-2 mb-3 text-xs text-[#607590]">Answers come only from this case's evidence and report, with evidence ids you can click. Numbers and citations are checked. Base Llama 3.1 8B on Modal.</p>
+    {!enabled && <p className="mb-3 rounded-xl bg-[#fff7e3] p-3 text-xs text-[#b45309]">Questions are off: start the Modal server and set V3_CHAT_BACKEND.</p>}
+    <div className="max-h-[420px] space-y-3 overflow-auto">
+      {turns.map((t, i) => t.role === 'user'
+        ? <div key={i} className="ml-auto max-w-[85%] rounded-2xl rounded-br-sm bg-[#10233d] px-3 py-2 text-sm text-white">{t.content}</div>
+        : <div key={i} className="max-w-[92%] rounded-2xl rounded-bl-sm border border-[#dce7f2] bg-[#f8fbff] px-3 py-2"><Answer text={t.content} focus={focus} onFocus={onFocus} />
+          <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-[#607590]"><span>{t.meta?.latency_s.toFixed(1)} s</span>
+            {t.meta?.checks.invalid_citations.length ? <span className="font-bold text-[#c81e3a]">unknown evidence: {t.meta.checks.invalid_citations.join(', ')}</span> : t.meta?.checks.uncited ? <span className="font-bold text-[#b45309]">no evidence cited: treat as unverified</span> : <span>citations checked</span>}
+            {t.meta?.checks.unknown_accounts?.length ? <span className="font-bold text-[#c81e3a]">accounts not in the case: {t.meta.checks.unknown_accounts.join(', ')}</span> : null}
+            {t.meta?.checks.ungrounded_numbers.length ? <span className="font-bold text-[#b45309]">numbers not found in the case: {t.meta.checks.ungrounded_numbers.join(', ')}</span> : <span>numbers found in the case</span>}</div></div>)}
+      {busy && <p className="text-xs text-[#607590]">Reading the case… (the first question after a pause wakes the GPU, up to a few minutes)</p>}
+      <div ref={end} />
+    </div>
+    {err && <p className="mt-2 rounded-xl bg-[#fff7e3] p-2 text-xs text-[#b45309]">{err}</p>}
+    <div className="mt-3 flex flex-wrap gap-1">{SUGGESTED.map((s) => <button key={s} disabled={!enabled || busy} onClick={() => void send(s)} className="rounded-full border border-[#c9d9ea] bg-white px-3 py-1 text-xs text-[#0877ff] disabled:opacity-40">{s}</button>)}</div>
+    <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); void send(q); }}>
+      <input value={q} onChange={(e) => setQ(e.target.value)} disabled={!enabled} placeholder="Ask a question about this alert" className="h-10 min-w-0 flex-1 rounded-xl border border-[#c9d9ea] bg-white px-3 text-sm" />
+      <button disabled={!enabled || busy || !q.trim()} className="rounded-xl bg-[#0877ff] px-4 text-sm font-bold text-white disabled:opacity-40">Ask</button></form>
+  </Panel>;
+}
+
+function Outcomes({ queue }: { queue: V3QueueRow[] }) {
+  const decided = queue.filter((r) => r.decision);
+  const count = (a: string) => decided.filter((r) => r.decision === a).length;
+  const piles = [{ name: 'Likely laundering (Supported)', n: 297, l: 280, ok: 17 }, { name: 'Lower priority or needs more info', n: 203, l: 109, ok: 94 }];
+  return <div className="grid gap-4 xl:grid-cols-2">
+    <Panel title="How the investigator sorts the queue (frozen test, 500 alerts)">
+      <p className="-mt-2 mb-4 text-sm text-[#607590]">Before the investigator, 78% of alerts are laundering. Its first pile is 94% laundering; the second pile still holds 109 laundering cases, so it is reviewed later, never auto-closed.</p>
+      {piles.map((p) => <div key={p.name} className="mb-4"><div className="mb-1 flex justify-between text-sm font-bold"><span>{p.name}</span><span>{p.n} alerts</span></div>
+        <div className="flex h-8 gap-0.5 overflow-hidden rounded-md text-xs font-bold text-white"><span className="flex items-center bg-[#c81e3a] px-2" style={{ width: `${(p.l / p.n) * 100}%` }}>{p.l} laundering</span><span className="flex items-center bg-[#10b981] px-2" style={{ width: `${(p.ok / p.n) * 100}%` }}>{p.ok > 30 ? `${p.ok} legitimate` : p.ok}</span></div></div>)}
+      <p className="text-xs text-[#607590]">Source: results/final_v3.json (tag final-test-v1). Balanced accuracy: investigator 0.747, rules 0.689, score only 0.661.</p>
+    </Panel>
+    <Panel title="Why each model is in the flow">
+      <table className="w-full text-left text-[13px]"><thead className="text-[10px] uppercase text-[#607590]"><tr><th className="py-1.5 pr-2">Model</th><th className="pr-2">Step</th><th>Job</th></tr></thead><tbody className="align-top">
+        {[['M4 XGBoost', 'Queue', 'Scores every transaction cheaply and raises the alert'], ['Llama dropout', 'Workspace', 'Reads the evidence, writes the cited report, sorts the queue'], ['Base Llama', 'Workspace', 'Answers the analyst’s questions from the case only'], ['Rules', 'Fallback', 'Used when a report fails verification; baseline to beat'], ['Score only', 'Proof', 'Shows the LLM is not copying the detector score'], ['Gemma', 'Selection', 'Larger model tried; lower accuracy and 3× slower']].map(([m, s, j]) => <tr key={m} className="border-t border-[#eef3f9]"><td className="py-2 pr-2 font-bold">{m}</td><td className="pr-2">{s}</td><td className="text-[#607590]">{j}</td></tr>)}</tbody></table>
+      <p className="mt-4 text-sm font-bold">Decisions this session: {decided.length}</p>
+      <p className="text-xs text-[#607590]">{ACTIONS.map((a) => `${ACTION_TEXT[a.id]} ${count(a.id)}`).join(' · ')}</p>
+    </Panel>
+  </div>;
+}
+
+export default function CaseWorkflowPage() {
+  const [source, setSource] = useState<V3Source>('dev');
+  const [tab, setTab] = useState<'work' | 'outcomes'>('work');
+  const [queue, setQueue] = useState<V3QueueRow[]>([]);
+  const [selected, setSelected] = useState('');
+  const [c, setC] = useState<V3WorkCase | null>(null);
+  const [focus, setFocus] = useState('');
+  const [status, setStatus] = useState({ llm_enabled: false, chat_enabled: false });
+  const [showTruth, setShowTruth] = useState(false);
+  const [note, setNote] = useState('');
+  const [live, setLive] = useState<{ report: V3Report; latency_s: number } | null>(null);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => { getV3StatusFull().then(setStatus).catch(() => undefined); }, []);
+  useEffect(() => { setQueue([]); setSelected(''); getV3Queue(source).then((r) => { setQueue(r.items); setSelected(r.items[0]?.case_id ?? ''); }).catch((e) => setError(String(e.message || e))); }, [source]);
+  useEffect(() => { if (!selected) return; setC(null); setFocus(''); setNote(''); setLive(null); getV3WorkCase(selected).then(setC).catch((e) => setError(String(e.message || e))); }, [selected]);
+
+  const report: V3Report | undefined = live?.report ?? (c ? c.reports[c.primary]?.report : undefined);
+  const verdict = report?.verification?.final_verdict ?? report?.assessment.verdict;
+  const rank = queue.findIndex((r) => r.case_id === selected);
+  const evidence = c?.case.evidence.find((e) => e.id === focus);
+  const stage = !c ? 0 : c.decision ? 2 : 1;
+
+  const decide = async (action: V3Decision['action']) => {
+    if (!c) return; setBusy(action);
+    try { const d = await decideV3(c.case_id, action, note); setC({ ...c, decision: d }); setQueue((q) => q.map((r) => r.case_id === c.case_id ? { ...r, decision: action } : r)); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); }
+  };
+  const nextCase = () => { const next = queue.slice(rank + 1).find((r) => !r.decision) ?? queue.find((r) => !r.decision); if (next) setSelected(next.case_id); };
+  const runLive = async () => { if (!c) return; setBusy('llm'); try { setLive(await runV3(c.case_id, 'llm')); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); } };
+
+  return <PageShell title="Case workflow" subtitle="Work one alert from the queue to a decision. Every finding links to the evidence it comes from."
+    action={<div className="flex flex-wrap gap-2">{(['work', 'outcomes'] as const).map((t) => <button key={t} onClick={() => setTab(t)} className={`rounded-xl px-4 py-2 text-sm font-bold ${tab === t ? 'bg-[#10233d] text-white' : 'border border-[#c9d9ea] bg-white text-[#10233d]'}`}>{t === 'work' ? 'Work cases' : 'Outcomes'}</button>)}
+      <select value={source} onChange={(e) => setSource(e.target.value as V3Source)} className="rounded-xl border border-[#c9d9ea] bg-white px-3 text-sm"><option value="dev">Dev alerts (400)</option><option value="replay">Live replay alerts</option></select></div>}>
+    {error && <p className="mb-3 rounded-xl bg-[#fff7e3] p-3 text-sm text-[#b45309]" onClick={() => setError('')}>{error}</p>}
+    <Steps stage={tab === 'outcomes' ? 3 : stage} />
+    {tab === 'outcomes' ? <Outcomes queue={queue} /> : <div className="grid gap-4 xl:grid-cols-[360px_minmax(0,1fr)]">
+      <Panel title={`Alert queue (${queue.length})`}>
+        <p className="-mt-3 mb-3 text-xs text-[#607590]">Sorted by the investigator: likely laundering first, then risk, then detector score.</p>
+        {source === 'dev' && <label className="mb-2 flex items-center gap-2 text-xs text-[#607590]"><input type="checkbox" checked={showTruth} onChange={(e) => setShowTruth(e.target.checked)} />Show ground truth (dev only, for checking)</label>}
+        <div className="max-h-[75vh] overflow-auto"><ul>{queue.map((r, i) => <li key={r.case_id}><button onClick={() => setSelected(r.case_id)} className={`w-full border-t border-[#eef3f9] px-2 py-2.5 text-left ${selected === r.case_id ? 'bg-[#eaf3ff]' : 'hover:bg-[#f5f9fd]'}`}>
+          <div className="flex items-center justify-between gap-2"><span className="text-xs font-bold text-[#10233d]">#{i + 1} · {r.from} → {r.to}</span><Verdict v={r.verdict} small /></div>
+          <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[#607590]"><span>{Number(r.amount).toLocaleString()} {r.currency} · {r.format} · {r.as_of.replace('T', ' ').slice(5, 16)}</span><span className="font-mono">{r.score.toFixed(3)}</span></div>
+          <div className="mt-1 flex flex-wrap gap-1 text-[10px]">{r.verdict === 'SUPPORTED' && <span className="rounded bg-[#f5f9fd] px-1.5 font-bold text-[#48658a]">{r.risk} · {r.pattern?.replace(/_/g, ' ')}</span>}
+            {r.decision && <span className="rounded bg-[#10233d] px-1.5 font-bold text-white">{ACTION_TEXT[r.decision]}</span>}
+            {showTruth && r.is_laundering != null && <span className={`rounded px-1.5 font-bold ${r.is_laundering ? 'bg-[#fff0f2] text-[#c81e3a]' : 'bg-[#e9fbf4] text-[#059669]'}`}>truth: {r.is_laundering ? 'laundering' : 'legitimate'}</span>}</div>
+        </button></li>)}</ul></div>
+      </Panel>
+
+      <div className="min-w-0">{!c || !report ? <Panel><p className="text-sm text-[#607590]">{selected ? 'Loading case…' : 'Pick an alert from the queue.'}</p></Panel> : <>
+        <section className="rounded-2xl border border-[#dce7f2] bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div><p className="text-xs font-bold text-[#607590]">Queue #{rank + 1} · {c.case_id}{live ? ' · live report' : ''}</p>
+              <h2 className="mt-1 text-2xl font-extrabold text-[#10233d]">{String(c.case.alert.from_account)} → {String(c.case.alert.to_account)}</h2>
+              <p className="text-sm text-[#304a6b]">{c.view.summary.what_happened}</p></div>
+            <div className="flex flex-col items-end gap-1"><Verdict v={verdict} />{verdict === 'SUPPORTED' && <span className="text-xs font-bold text-[#48658a]">{report.assessment.pattern.replace(/_/g, ' ')} · risk {report.assessment.risk_level}</span>}</div>
+          </div>
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <div><p className="text-xs font-bold text-[#607590]">What stands out ({c.view.summary.unusual_count} of {c.view.summary.checks} checks)</p><ul className="mt-1 list-disc space-y-1 pl-4 text-sm text-[#10233d]">{c.view.summary.what_is_unusual.map((u) => <li key={u}>{u}</li>)}</ul></div>
+            <div><p className="text-xs font-bold text-[#607590]">Next steps for this case</p><ol className="mt-1 list-decimal space-y-1 pl-4 text-sm text-[#10233d]">{c.view.next_steps.map((s) => <li key={s.step}>{s.step} <Chip id={s.evidence_id} focus={focus} onFocus={setFocus} /></li>)}</ol></div>
+          </div>
+          <p className="mt-3 text-xs text-[#607590]">{c.view.summary.investigator} {c.view.summary.why_flagged}</p>
+        </section>
+
+        <div className="mt-4 grid gap-4 2xl:grid-cols-2">
+          <Panel title="Is this normal for these accounts?"><NormalVsNow rows={c.view.normal_vs_now} focus={focus} onFocus={setFocus} /><p className="mt-2 text-[11px] text-[#607590]">Red: unusual · green: normal · grey: context. Computed by code from the case evidence, data from Sep 1.</p></Panel>
+          <Panel title="Who is involved"><Network net={c.view.network} focus={focus} onFocus={setFocus} /><p className="mt-1 text-[11px] text-[#607590]">Red line: the alert payment. Click a line or an evidence id to highlight it; hover a line for amount and time.</p></Panel>
+        </div>
+
+        <Panel title="Investigator report" className="mt-4">
+          <div className="-mt-2 mb-3 flex flex-wrap items-center gap-2 text-xs text-[#607590]"><span>{live ? 'Llama dropout, run just now' : c.reports[c.primary]?.label}</span>
+            {report.verification && <span className="rounded bg-[#f5f9fd] px-1.5 py-0.5 font-semibold">citations {report.verification.citations_valid}/{report.verification.citations_valid + report.verification.citations_invalid} valid</span>}
+            <button onClick={() => void runLive()} disabled={!status.llm_enabled || Boolean(busy)} className="ml-auto rounded-lg border border-[#c9d9ea] px-2 py-1 font-bold text-[#0877ff] disabled:opacity-40">{busy === 'llm' ? 'Investigating…' : 'Re-run Llama live'}</button></div>
+          <div className="grid gap-4 lg:grid-cols-2"><Claims title="Evidence for the alert" claims={report.supporting} focus={focus} onFocus={setFocus} /><Claims title="Evidence against" claims={report.contradicting} focus={focus} onFocus={setFocus} /></div>
+          {report.missing.length > 0 && <div className="mt-3"><p className="text-xs font-bold text-[#607590]">Missing information</p><ul className="mt-1 list-disc pl-4 text-sm text-[#304a6b]">{report.missing.map((m) => <li key={m}>{m}</li>)}</ul></div>}
+          {evidence && <div className="mt-4 rounded-xl border border-[#c9d9ea] bg-[#f8fbff] p-3"><p className="text-xs font-bold text-[#10233d]">{evidence.id} · {evidence.kind.replace(/_/g, ' ')} · as of {evidence.as_of.replace('T', ' ')}</p><pre className="mt-2 max-h-64 overflow-auto text-[11px] leading-4 text-[#304a6b]">{JSON.stringify(evidence.data, null, 2)}</pre></div>}
+          <details className="mt-4"><summary className="cursor-pointer text-xs font-bold text-[#607590]">Why the detector flagged it (score {Number(c.case.detector.score).toFixed(3)}, SHAP)</summary>
+            <ul className="mt-2 grid gap-1 md:grid-cols-2">{report.why_flagged.detector_explanation.map((w) => <li key={w.feature} className="flex justify-between gap-3 rounded-lg border border-[#eef3f9] px-2 py-1 text-xs"><span>{w.plain}</span><span className="font-mono">{w.shap >= 0 ? '+' : ''}{w.shap.toFixed(2)}</span></li>)}</ul></details>
+          <details className="mt-2"><summary className="cursor-pointer text-xs font-bold text-[#607590]">Other investigators on this case</summary>
+            <ul className="mt-2 text-xs text-[#304a6b]">{Object.entries(c.reports).map(([k, e]) => <li key={k} className="flex items-center gap-2 py-1"><Verdict v={e.report.verification?.final_verdict ?? e.report.assessment.verdict} small /> {e.label}</li>)}</ul></details>
+          {c.label && showTruth && <p className="mt-3 rounded-lg bg-[#f5f9fd] p-2 text-xs text-[#607590]">Ground truth (dev only): {c.label.is_laundering ? `laundering, ${c.label.pattern ?? 'undocumented pattern'}` : 'legitimate'}.</p>}
+        </Panel>
+
+        <Ask caseId={c.case_id} enabled={status.chat_enabled} focus={focus} onFocus={setFocus} />
+
+        <Panel title="Decision" className="mt-4">
+          {c.decision ? <div className="flex flex-wrap items-center gap-3"><span className="rounded-full bg-[#10233d] px-3 py-1 text-sm font-bold text-white">{ACTION_TEXT[c.decision.action]}</span><span className="text-sm text-[#607590]">{c.decision.note || 'no note'} · {c.decision.at.replace('T', ' ')}</span><button onClick={() => setC({ ...c, decision: null })} className="text-xs font-bold text-[#0877ff]">Change</button><button onClick={nextCase} className="ml-auto rounded-xl bg-[#0877ff] px-4 py-2 text-sm font-bold text-white">Next alert →</button></div>
+            : <><p className="-mt-2 mb-3 text-xs text-[#607590]">The analyst decides. Record the reason so the decision can be reviewed later.</p>
+              <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Reason (for example: reviewed the 5 new recipients, two share a bank with the sender)" className="w-full rounded-xl border border-[#c9d9ea] p-3 text-sm" />
+              <div className="mt-2 flex flex-wrap gap-2">{ACTIONS.map((a) => <button key={a.id} disabled={Boolean(busy)} onClick={() => void decide(a.id)} className={`rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-50 ${a.style}`}>{a.label}</button>)}</div></>}
+        </Panel>
+      </>}</div>
+    </div>}
+  </PageShell>;
+}
