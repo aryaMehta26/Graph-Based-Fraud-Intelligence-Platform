@@ -116,8 +116,9 @@ def normal_vs_now(case: CaseV3) -> list[dict[str, str]]:
     fi, fo = ev.get("ev_flow_in") or {}, ev.get("ev_flow_out") or {}
     conv_in, conv_out = fi.get("converging_origins") or [], fo.get("converging_end_points") or []
     if fi or fo:
-        rows.append(_row("Several routes from or to one account",
-                         f"{len(conv_in)} sources reach the receiver by several routes, {len(conv_out)} destinations reached by several routes",
+        parts = ([f"{len(conv_in)} sources reach the receiver by several routes"] if conv_in else []) + \
+                ([f"{len(conv_out)} destinations reached by several routes"] if conv_out else [])
+        rows.append(_row("Several routes from or to one account", "; ".join(parts) or "none",
                          f"{fi.get('origins', 0)} sources and {fo.get('end_points', 0)} destinations within 2 hops in 7 days",
                          UNUSUAL if conv_in or conv_out else NORMAL, "ev_flow_in" if conv_in else "ev_flow_out"))
 
