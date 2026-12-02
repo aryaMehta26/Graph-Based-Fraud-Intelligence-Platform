@@ -2,13 +2,12 @@ import { useEffect, useState } from 'react';
 import OverviewPage from './pages/OverviewPage';
 import TransactionsPage from './pages/TransactionsPage';
 import GraphPage from './pages/GraphPage';
-import LLMPage from './pages/LLMPage';
 import ModelCompPage from './pages/ModelCompPage';
 import ReportsPage from './pages/ReportsPage';
 import InvestigatorV3Page from './pages/InvestigatorV3Page';
 
 type Page = 'overview' | 'transactions' | 'graph' | 'llm' | 'v3' | 'reports' | 'modelcomp';
-const pages: { id: Page; label: string; icon: string }[] = [{ id: 'overview', label: 'Overview', icon: '▦' }, { id: 'transactions', label: 'Transactions', icon: '⇄' }, { id: 'graph', label: 'Network', icon: '⌘' }, { id: 'llm', label: 'LLM Investigator', icon: '✦' }, { id: 'v3', label: 'Investigator v3', icon: '✓' }, { id: 'modelcomp', label: 'Model Comparison', icon: '▥' }, { id: 'reports', label: 'Reports', icon: '▤' }];
+const pages: { id: Page; label: string; icon: string }[] = [{ id: 'overview', label: 'Overview', icon: '▦' }, { id: 'transactions', label: 'Transactions', icon: '⇄' }, { id: 'graph', label: 'Network', icon: '⌘' }, { id: 'v3', label: 'LLM Investigator', icon: '✦' }, { id: 'modelcomp', label: 'Model Comparison', icon: '▥' }, { id: 'reports', label: 'Reports', icon: '▤' }];
 const pageFromHash = (): Page => { const value = window.location.hash.replace(/^#\//, ''); return pages.some((item) => item.id === value) ? value as Page : 'overview'; };
 
 function Sidebar({ current, onNavigate }: { current: Page; onNavigate: (page: Page) => void }) {
@@ -19,6 +18,6 @@ export default function App() {
   const [current, setCurrent] = useState<Page>(pageFromHash);
   useEffect(() => { const onChange = () => setCurrent(pageFromHash()); window.addEventListener('hashchange', onChange); return () => window.removeEventListener('hashchange', onChange); }, []);
   const navigate = (page: Page) => { window.location.hash = `#/${page}`; setCurrent(page); };
-  const content: Record<Page, React.ReactElement> = { overview: <OverviewPage />, transactions: <TransactionsPage />, graph: <GraphPage />, llm: <LLMPage />, v3: <InvestigatorV3Page />, modelcomp: <ModelCompPage />, reports: <ReportsPage /> };
+  const content: Record<Page, React.ReactElement> = { overview: <OverviewPage />, transactions: <TransactionsPage />, graph: <GraphPage />, llm: <InvestigatorV3Page />, v3: <InvestigatorV3Page />, modelcomp: <ModelCompPage />, reports: <ReportsPage /> };
   return <div className="flex h-screen min-h-0 w-screen overflow-hidden"><Sidebar current={current} onNavigate={navigate} /><main id="dashboard-scroll" className="min-w-0 min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{content[current]}</main></div>;
 }

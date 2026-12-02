@@ -32,7 +32,7 @@ import numpy as np
 from .history import DAY, WEEK, PointInTimeStore, to_iso
 from .schemas import Budget, CaseV3, EvidenceItem, _parse_time
 
-RETRIEVAL_VERSION = "retrieval-v3.0"
+RETRIEVAL_VERSION = "retrieval-v3.1"
 
 
 @dataclass
@@ -316,9 +316,13 @@ class Retriever:
         s, cfg = self.s, self.cfg
         amount = float(s.amount_paid[alert_row])
         cur, fmt = int(s.pay_cur[alert_row]), int(s.fmt[alert_row])
+        v = int(s.dst[alert_row])
         own = self._out(u, t)
         own = own[s.pay_cur[own] == cur]
         own_amounts = s.amount_paid[own]
+        received = self._in(v, t)
+        received = received[s.recv_cur[received] == cur]
+        received_amounts = s.amount_received[received]
         lo = int(np.searchsorted(s.minute, t - cfg.peer_minutes, side="left"))
         hi = int(np.searchsorted(s.minute, t, side="left"))  # strictly before the alert minute
         window = np.arange(lo, hi)
@@ -331,10 +335,17 @@ class Retriever:
         data = {
             "alert_amount": round(amount, 2), "currency": str(s.currencies[cur]), "format": str(s.formats[fmt]),
             "sender_same_currency_payments": int(len(own)),
+            "sender_mean_amount": round(float(np.mean(own_amounts)), 2) if len(own) else None,
             "sender_median_amount": round(float(np.median(own_amounts)), 2) if len(own) else None,
             "alert_vs_sender_median": round(amount / float(np.median(own_amounts)), 3)
             if len(own) and np.median(own_amounts) > 0 else None,
             "alert_percentile_in_sender_history": pct(own_amounts),
+            "receiver_same_currency_received": int(len(received)),
+            "receiver_mean_amount": round(float(np.mean(received_amounts)), 2) if len(received) else None,
+            "receiver_median_amount": round(float(np.median(received_amounts)), 2) if len(received) else None,
+            "alert_vs_receiver_median": round(amount / float(np.median(received_amounts)), 3)
+            if len(received) and np.median(received_amounts) > 0 else None,
+            "alert_percentile_in_receiver_history": pct(received_amounts),
             "market_window_minutes": cfg.peer_minutes,
             "market_peers": int(len(peers)),
             "market_median_amount": round(float(np.median(peer_amounts)), 2) if len(peers) else None,

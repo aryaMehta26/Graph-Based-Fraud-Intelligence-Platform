@@ -148,6 +148,10 @@ def test_peer_comparison(explainer):
     assert d["market_peers"] == 3                         # D->A 09:00, E->F 09:30, 09:40; not the alert minute
     assert d["alert_percentile_in_market"] == pytest.approx(66.7)
     assert d["sender_same_currency_payments"] == 4 and d["alert_vs_sender_median"] == pytest.approx(9000 / 1250)
+    assert d["sender_mean_amount"] == pytest.approx(2900.0)
+    assert d["sender_median_amount"] == pytest.approx(1250.0)
+    assert d["receiver_same_currency_received"] == 5
+    assert d["receiver_mean_amount"] == pytest.approx(3410.0)
 
 
 def test_future_rows_and_labels_change_nothing(explainer):
