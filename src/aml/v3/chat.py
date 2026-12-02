@@ -27,15 +27,15 @@ Rules:
 6. Be brief: at most 5 sentences or 5 short bullet points. Name accounts by their id.
 
 7. When asked which or who, list the account ids from KEY FACTS.
-8. Checks marked "unusual" in NORMAL VS NOW are unusual; never describe them as normal. To cite the investigator's report itself, use [report].
+8. Checks marked "unusual" in NORMAL VS NOW are unusual; never describe them as normal. To cite the investigator's report itself, use [report]; for facts from the account history (checks marked [history]), use [history].
 
 Example of the expected style (made-up numbers, for format only):
 Q: Who did the sender pay this week?
 A: The sender paid 3 accounts: 80AAAA111 (1 payment, 120.00 US Dollar), 80BBBB222 (2 payments, last 75.50 US Dollar) and 80CCCC333 (1 payment, 300.00 US Dollar) [ev_counterparties]. All three are new this week [ev_new_counterparty]. Next, check whether any of them pays the money onward."""
 
 ACCOUNT_ID = re.compile(r"\b[0-9A-F]{9}\b")
-CITE = re.compile(r"\[(ev_[a-z0-9_]+|report)\]")
-LOOSE = re.compile(r"[\(\[]\s*(ev_[a-z0-9_]+(?:\s*,\s*ev_[a-z0-9_]+)*)\s*[\)\]]")
+CITE = re.compile(r"\[(ev_[a-z0-9_]+|report|history)\]")
+LOOSE = re.compile(r"[\(\[]\s*((?:ev_[a-z0-9_]+|history|report)(?:\s*,\s*(?:ev_[a-z0-9_]+|history|report))*)\s*[\)\]]")
 
 
 def _normalise(answer: str) -> str:
@@ -101,13 +101,19 @@ def messages(case: CaseV3, report: Optional[dict], checks: list[dict], question:
 
 
 def check_answer(case: CaseV3, report: Optional[dict], checks: list[dict], answer: str) -> dict[str, Any]:
-    ids = case.evidence_ids() | {"report"}
+    ids = case.evidence_ids() | {"report", "history"}
     cited = list(dict.fromkeys(CITE.findall(answer)))
     values: list[float] = []
     strings: set = set()
     _numeric_leaves(case.model_input(), values, strings)
     _numeric_leaves(report or {}, values, strings)
     _numeric_leaves(checks, values, strings)
+    for c in checks:  # numbers written inside the code-computed check texts (e.g. account history amounts)
+        for n in claim_numbers(f"{c.get('now', '')} {c.get('usual', '')}")[0]:
+            try:
+                values.append(float(n.rstrip("%")))
+            except ValueError:
+                pass
     nums, _ = claim_numbers(answer)
     known = strings | {str(case.alert.get("from_account")), str(case.alert.get("to_account"))}
     return {"cited": [c for c in cited if c in ids], "invalid_citations": [c for c in cited if c not in ids], "uncited": not cited,

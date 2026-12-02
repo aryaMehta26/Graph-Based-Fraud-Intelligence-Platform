@@ -55,6 +55,9 @@ class V3Service:
         self._chat = None
         self._rules = RulesInvestigator()
         self.decisions_path = self.artifacts / "decisions.json"
+        self.case_files = self.artifacts / "case_files"  # one JSON per case: questions and answers (audit trail)
+        from .accounts import AccountStore
+        self.accounts = AccountStore(self.artifacts / "case_accounts.parquet")
 
     # ------------------------------------------------------------------ loading
     def _load_dev(self) -> None:
@@ -138,7 +141,13 @@ class V3Service:
         main = reports.get("llama-dropout") or reports["rules"]
         detail = {"case_id": case_id, "source": source, "case": case.model_input(), "reports": reports,
                   "primary": "llama-dropout" if "llama-dropout" in reports else "rules",
-                  "view": case_view(case, main["report"]), "decision": self.decisions().get(case_id)}
+                  "view": case_view(case, main["report"], self._inflows(case)), "decision": self.decisions().get(case_id),
+                  "chat": self.case_file(case_id).get("chat", [])}
+        if detail["chat"]:  # re-run the answer checks with the current checker
+            from .chat import check_answer
+            for t in detail["chat"]:
+                if t.get("role") == "assistant" and t.get("meta"):
+                    t["meta"]["checks"] = check_answer(case, main["report"], detail["view"]["normal_vs_now"], t["content"])
         if source == "dev":  # labels only for dev; the replay (test period) stays blind
             detail["label"] = {**self._labels[case_id], **self._targets[case_id]}
         return detail
@@ -194,6 +203,38 @@ class V3Service:
             self.decisions_path.write_text(json.dumps(d, indent=1))
         return d[case_id]
 
+    def _inflows(self, case: CaseV3) -> Optional[dict]:
+        if not self.accounts.available():
+            return None
+        a = case.alert
+        return self.accounts.inflows(str(a.get("from_account")), case.as_of, str(a.get("payment_currency")))
+
+    def case_file(self, case_id: str) -> dict[str, Any]:
+        try:
+            return json.loads((self.case_files / f"{case_id}.json").read_text())
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def _save_case_file(self, case_id: str, data: dict) -> None:
+        self.case_files.mkdir(parents=True, exist_ok=True)
+        (self.case_files / f"{case_id}.json").write_text(json.dumps(data, indent=1))
+
+    def clear_chat(self, case_id: str) -> dict[str, Any]:
+        with self._lock:
+            f = self.case_file(case_id)
+            f["chat"] = []
+            self._save_case_file(case_id, f)
+        return {"chat": []}
+
+    def account(self, case_id: str, account: str) -> dict[str, Any]:
+        case, _ = self._case(case_id)
+        if not self.accounts.available():
+            raise RuntimeError("account histories are missing: run scripts/v3/build_case_accounts.py")
+        roles = {a["account"]: a["role_text"] for a in case_view(case, None)["accounts"]}
+        out = self.accounts.profile(account, case.as_of, roles)
+        out["role_in_case"] = roles.get(account, "mentioned in the evidence")
+        return out
+
     def ask(self, case_id: str, question: str, history: Optional[list] = None) -> dict[str, Any]:
         from .chat import ask
         spec = os.getenv("V3_CHAT_BACKEND", "")
@@ -214,8 +255,17 @@ class V3Service:
         case, _ = self._case(case_id)
         report = detail["reports"][detail["primary"]]["report"]
         t0 = time.perf_counter()
+        saved = detail["chat"]
+        if history is None:  # the server keeps the conversation; the client only sends the question
+            history = [{"role": t["role"], "content": t["content"]} for t in saved]
         out = ask(self._chat, case, report, detail["view"]["normal_vs_now"], question, history)
         out["latency_s"] = round(time.perf_counter() - t0, 2)
+        with self._lock:
+            f = self.case_file(case_id)
+            now = time.strftime("%Y-%m-%dT%H:%M:%S")
+            f["chat"] = f.get("chat", []) + [{"role": "user", "content": question, "at": now},
+                                             {"role": "assistant", "content": out["answer"], "at": now, "meta": out}]
+            self._save_case_file(case_id, f)
         return out
 
 

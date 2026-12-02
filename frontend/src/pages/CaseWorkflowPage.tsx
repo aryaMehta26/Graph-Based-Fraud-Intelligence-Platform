@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import PageShell, { Panel } from '../components/PageShell';
-import { askV3, decideV3, getV3Queue, getV3StatusFull, getV3WorkCase, runV3, type V3Check, type V3Claim, type V3Decision, type V3Net, type V3QueueRow, type V3Report, type V3Source, type V3Turn, type V3WorkCase } from '../data/v3';
+import { askV3, clearChatV3, decideV3, getV3Account, getV3Queue, getV3StatusFull, getV3WorkCase, runV3, type V3Account, type V3Check, type V3Claim, type V3Decision, type V3Net, type V3QueueRow, type V3Report, type V3Source, type V3Turn, type V3WorkCase } from '../data/v3';
 
-// One alert, worked end to end: queue -> case workspace -> decision -> outcomes.
-// Every panel in the workspace points back to evidence ids, so clicking one highlights it everywhere.
+// One alert, worked end to end: queue -> case -> decision -> outcomes.
+// The URL holds the place (#/cases/<case>/<tab>/<account>), and questions, answers and decisions are saved
+// on the server per case, so leaving the page and coming back loses nothing.
 
 const VERDICT: Record<string, { text: string; style: string }> = {
   SUPPORTED: { text: 'Likely laundering', style: 'bg-[#fff0f2] text-[#c81e3a] border-[#f7b7c2]' },
@@ -17,245 +18,313 @@ const ACTIONS: { id: V3Decision['action']; label: string; style: string }[] = [
   { id: 'close', label: 'Close', style: 'border border-[#c9d9ea] bg-white text-[#10233d] hover:bg-[#eef3f9]' },
 ];
 const ACTION_TEXT: Record<string, string> = { escalate: 'Escalated', request_kyc: 'KYC requested', monitor: 'Monitoring', close: 'Closed' };
-const SUGGESTED = ['Is this normal for this sender?', 'What would make this legitimate?', 'Which account should I look at first, and why?', 'What is missing before I can decide?'];
+const SUGGESTED = ['Is this normal for this sender?', 'Where did the money come from?', 'Which account should I look at first, and why?', 'What would make this legitimate?'];
+type Tab = 'overview' | 'checks' | 'accounts' | 'network' | 'ask' | 'report';
+const TABS: { id: Tab; label: string }[] = [{ id: 'overview', label: 'Overview' }, { id: 'checks', label: 'Normal vs now' }, { id: 'accounts', label: 'Accounts' }, { id: 'network', label: 'Network' }, { id: 'ask', label: 'Ask' }, { id: 'report', label: 'Full report' }];
+const DOT: Record<string, string> = { SUPPORTED: 'bg-[#c81e3a]', INSUFFICIENT_EVIDENCE: 'bg-[#f59e0b]', NOT_SUPPORTED: 'bg-[#9eb2c9]' };
+const ROUTE_KEY = 'aml:cases-route', PREFS_KEY = 'aml:cases-prefs';
+const ACCOUNT_RE = /\b([0-9A-F]{9})\b/;
+const TOKEN_RE = /(\[(?:ev_[a-z0-9_]+|report|history)\]|\b[0-9A-F]{9}\b)/g;
+
+const store = { get: (k: string) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } } };
+const parseRoute = (h: string) => { const [, c = '', t = '', a = ''] = h.replace(/^#\//, '').split('/'); return { c, t: (TABS.some((x) => x.id === t) ? t : 'overview') as Tab, a }; };
+
+// clicking an account or an evidence id anywhere in the case goes through here
+const Ctx = createContext<{ focus: string; setFocus: (id: string) => void; openAccount: (id: string) => void; caseAccounts: Set<string> }>({ focus: '', setFocus: () => undefined, openAccount: () => undefined, caseAccounts: new Set() });
 
 function Verdict({ v, small = false }: { v?: string; small?: boolean }) {
   const s = VERDICT[v ?? ''] ?? { text: v ?? '—', style: 'bg-[#eef3f9] text-[#607590] border-[#dce7f2]' };
   return <span className={`inline-flex whitespace-nowrap rounded-full border font-bold ${small ? 'px-2 py-0.5 text-[10px]' : 'px-3 py-1 text-xs'} ${s.style}`}>{s.text}</span>;
 }
 
-function Chip({ id, focus, onFocus }: { id: string; focus: string; onFocus: (id: string) => void }) {
-  return <button onClick={() => onFocus(focus === id ? '' : id)} className={`mr-1 mt-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] ${focus === id ? 'bg-[#0877ff] text-white' : 'bg-[#eaf3ff] text-[#0877ff] hover:bg-[#d6e8ff]'}`}>{id}</button>;
+function Chip({ id }: { id: string }) {
+  const { focus, setFocus, openAccount, caseAccounts } = useContext(Ctx);
+  if (id === 'history') return <button onClick={() => openAccount([...caseAccounts][0])} className="mx-0.5 rounded-md bg-[#f2eafe] px-1.5 py-0.5 font-mono text-[10px] text-[#7c3aed]">account history</button>;
+  return <button onClick={() => setFocus(focus === id ? '' : id)} className={`mx-0.5 rounded-md px-1.5 py-0.5 font-mono text-[10px] ${focus === id ? 'bg-[#0877ff] text-white' : 'bg-[#eaf3ff] text-[#0877ff] hover:bg-[#d6e8ff]'}`}>{id}</button>;
 }
 
-function Network({ net, focus, onFocus }: { net: V3Net; focus: string; onFocus: (id: string) => void }) {
+function Acct({ id }: { id: string }) {
+  const { openAccount } = useContext(Ctx);
+  return <button onClick={() => openAccount(id)} className="font-mono font-semibold text-[#0877ff] underline decoration-[#bcd6f5] underline-offset-2 hover:decoration-[#0877ff]">{id}</button>;
+}
+
+// text with clickable account ids and [ev_x] citations
+function Rich({ text }: { text: string }) {
+  return <>{text.split(TOKEN_RE).map((p, i) => { const ev = p.match(/^\[(ev_[a-z0-9_]+|report|history)\]$/); return ev ? <Chip key={i} id={ev[1]} /> : ACCOUNT_RE.test(p) && p.length === 9 ? <Acct key={i} id={p} /> : <span key={i}>{p}</span>; })}</>;
+}
+
+function Box({ title, children, className = '' }: { title: ReactNode; children: ReactNode; className?: string }) {
+  return <div className={`min-w-0 rounded-xl border border-[#e3ebf4] bg-white p-4 ${className}`}><p className="mb-2 text-xs font-bold text-[#607590]">{title}</p>{children}</div>;
+}
+
+function Network({ net }: { net: V3Net }) {
+  const { focus, setFocus, openAccount } = useContext(Ctx);
   const pos = useMemo(() => {
     const groups: Record<string, string[]> = {};
     net.nodes.forEach((n) => { (groups[n.role] ??= []).push(n.id); });
     const p: Record<string, [number, number]> = {};
-    const spread = (ids: string[] | undefined, fn: (t: number, i: number) => [number, number]) => (ids ?? []).forEach((id, i, all) => { p[id] = fn(all.length === 1 ? 0.5 : i / (all.length - 1), i); });
-    spread(groups.sender, () => [190, 150]); spread(groups.receiver, () => [410, 150]);
-    spread(groups.sender_paid, (t) => [120 + t * 360, 38]);
-    spread(groups.receiver_paid_by, (t) => [120 + t * 360, 262]);
-    spread(groups.upstream, (t) => [48, 70 + t * 160]);
-    spread([...(groups.downstream ?? []), ...(groups.other ?? [])], (t) => [552, 60 + t * 180]);
+    const spread = (ids: string[] | undefined, fn: (t: number) => [number, number]) => (ids ?? []).forEach((id, i, all) => { p[id] = fn(all.length === 1 ? 0.5 : i / (all.length - 1)); });
+    spread(groups.sender, () => [190, 160]); spread(groups.receiver, () => [430, 160]);
+    spread(groups.sender_paid, (t) => [110 + t * 400, 40]);
+    spread(groups.receiver_paid_by, (t) => [110 + t * 400, 285]);
+    spread(groups.upstream, (t) => [40, 80 + t * 160]);
+    spread([...(groups.downstream ?? []), ...(groups.other ?? [])], (t) => [590, 60 + t * 200]);
     return p;
   }, [net]);
-  const short = (id: string) => (id.length > 9 ? id.slice(0, 8) + '…' : id);
-  const roleColor: Record<string, string> = { sender: '#c81e3a', receiver: '#10233d' };
-  return <svg viewBox="0 0 600 300" className="h-auto w-full" role="img" aria-label="Accounts around this alert">
-    <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#9eb2c9" /></marker>
-      <marker id="arrOn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#0877ff" /></marker></defs>
+  return <svg viewBox="0 0 640 320" className="h-auto w-full" role="img" aria-label="Accounts around this alert">
+    <defs>{['#9eb2c9', '#0877ff', '#c81e3a'].map((c) => <marker key={c} id={`a${c.slice(1)}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill={c} /></marker>)}</defs>
     {net.edges.map((e, i) => {
       const a = pos[e.from], b = pos[e.to]; if (!a || !b) return null;
-      const on = focus === e.evidence_id, alert = e.evidence_id === 'ev_alert';
-      const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 22;
-      return <g key={i} onClick={() => onFocus(on ? '' : e.evidence_id)} className="cursor-pointer">
+      const on = focus === e.evidence_id, alert = e.evidence_id === 'ev_alert', col = on ? '#0877ff' : alert ? '#c81e3a' : '#9eb2c9';
+      const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1, r = 20;
+      return <g key={i} onClick={() => setFocus(on ? '' : e.evidence_id)} className="cursor-pointer">
         <title>{`${e.from} → ${e.to} · ${e.amount != null ? Number(e.amount).toLocaleString() : ''} ${e.currency ?? ''} · ${String(e.time ?? '').replace('T', ' ')} · ${e.evidence_id}`}</title>
-        <line x1={a[0] + dx / L * r} y1={a[1] + dy / L * r} x2={b[0] - dx / L * r} y2={b[1] - dy / L * r} stroke={on ? '#0877ff' : alert ? '#c81e3a' : '#c3d3e4'} strokeWidth={on || alert ? 2.5 : 1.4} markerEnd={`url(#${on ? 'arrOn' : 'arr'})`} />
+        <line x1={a[0] + dx / L * r} y1={a[1] + dy / L * r} x2={b[0] - dx / L * r} y2={b[1] - dy / L * r} stroke="transparent" strokeWidth="10" />
+        <line x1={a[0] + dx / L * r} y1={a[1] + dy / L * r} x2={b[0] - dx / L * r} y2={b[1] - dy / L * r} stroke={on || alert ? col : '#cfdbe8'} strokeWidth={on || alert ? 2.5 : 1.3} markerEnd={`url(#a${col.slice(1)})`} />
       </g>;
     })}
     {net.nodes.map((n) => { const p = pos[n.id]; if (!p) return null; const main = n.role === 'sender' || n.role === 'receiver';
-      return <g key={n.id}><circle cx={p[0]} cy={p[1]} r={main ? 20 : 13} fill={roleColor[n.role] ?? '#ffffff'} stroke={main ? '#ffffff' : '#9eb2c9'} strokeWidth="2" />
-        <text x={p[0]} y={p[1] + (main ? 34 : 26)} textAnchor="middle" fontSize="10" fill="#304a6b" style={{ paintOrder: 'stroke', stroke: '#fff', strokeWidth: 3 }}>{short(n.id)}{main ? (n.role === 'sender' ? ' (sender)' : ' (receiver)') : ''}</text></g>; })}
+      return <g key={n.id} onClick={() => openAccount(n.id)} className="cursor-pointer"><title>{`${n.id} · click to open the account`}</title>
+        <circle cx={p[0]} cy={p[1]} r={main ? 18 : 11} fill={n.role === 'sender' ? '#c81e3a' : n.role === 'receiver' ? '#10233d' : '#ffffff'} stroke={main ? '#ffffff' : '#9eb2c9'} strokeWidth="2" />
+        <text x={p[0]} y={p[1] + (main ? 32 : 24)} textAnchor="middle" fontSize="10" fill="#304a6b" style={{ paintOrder: 'stroke', stroke: '#fff', strokeWidth: 3 }}>{n.id}{main ? (n.role === 'sender' ? ' · sender' : ' · receiver') : ''}</text></g>; })}
   </svg>;
 }
 
-function NormalVsNow({ rows, focus, onFocus }: { rows: V3Check[]; focus: string; onFocus: (id: string) => void }) {
+function Checks({ rows }: { rows: V3Check[] }) {
+  const { focus, setFocus } = useContext(Ctx);
   const dot = { unusual: 'bg-[#c81e3a]', normal: 'bg-[#10b981]', info: 'bg-[#c3d3e4]' };
-  return <table className="w-full text-left text-[13px]"><thead className="text-[10px] uppercase text-[#607590]"><tr><th className="py-1.5 pr-2">Check</th><th className="pr-2">This payment</th><th>Usual / context</th></tr></thead>
-    <tbody>{rows.map((r, i) => <tr key={i} onClick={() => onFocus(focus === r.evidence_id ? '' : r.evidence_id)} className={`cursor-pointer border-t border-[#eef3f9] align-top ${focus === r.evidence_id ? 'bg-[#eaf3ff]' : 'hover:bg-[#f5f9fd]'}`}>
+  return <table className="w-full text-left text-[13px]"><thead className="text-[10px] uppercase text-[#607590]"><tr><th className="w-[30%] py-1.5 pr-2">Check</th><th className="pr-2">This payment</th><th className="w-[30%]">Context</th></tr></thead>
+    <tbody>{rows.map((r, i) => <tr key={i} onClick={() => setFocus(focus === r.evidence_id ? '' : r.evidence_id)} className={`cursor-pointer border-t border-[#eef3f9] align-top ${focus === r.evidence_id ? 'bg-[#eaf3ff]' : 'hover:bg-[#f5f9fd]'}`}>
       <td className="py-2 pr-2"><span className={`mr-2 inline-block size-2 rounded-full ${dot[r.status]}`} />{r.check}</td>
-      <td className={`pr-2 ${r.status === 'unusual' ? 'font-bold text-[#c81e3a]' : 'text-[#10233d]'}`}>{r.now}</td>
-      <td className="text-[#607590]">{r.usual}</td></tr>)}</tbody></table>;
+      <td className={`pr-2 ${r.status === 'unusual' ? 'font-semibold text-[#c81e3a]' : 'text-[#10233d]'}`}><Rich text={r.now} /></td>
+      <td className="text-[#607590]"><Rich text={r.usual} /></td></tr>)}</tbody></table>;
 }
 
-function Claims({ title, claims, focus, onFocus }: { title: string; claims: V3Claim[]; focus: string; onFocus: (id: string) => void }) {
-  return <div>{title && <p className="text-xs font-bold text-[#607590]">{title}</p>}
-    {claims.length ? <ul className="mt-1 space-y-2">{claims.map((c, i) => <li key={i} className={`rounded-lg p-2 text-sm leading-5 text-[#304a6b] ${c.evidence_ids.includes(focus) ? 'bg-[#eaf3ff]' : ''}`}>{c.claim}<div>{c.evidence_ids.map((id) => <Chip key={id} id={id} focus={focus} onFocus={onFocus} />)}</div></li>)}</ul>
-      : <p className="mt-1 text-sm text-[#9eb2c9]">None</p>}</div>;
+function Claims({ claims }: { claims: V3Claim[] }) {
+  const { focus } = useContext(Ctx);
+  return claims.length ? <ul className="space-y-1.5">{claims.map((c, i) => <li key={i} className={`rounded-lg px-2 py-1 text-sm leading-5 text-[#304a6b] ${c.evidence_ids.includes(focus) ? 'bg-[#eaf3ff]' : ''}`}><Rich text={c.claim} /> {c.evidence_ids.map((id) => <Chip key={id} id={id} />)}</li>)}</ul>
+    : <p className="text-sm text-[#9eb2c9]">None</p>;
 }
 
-function Answer({ text, focus, onFocus }: { text: string; focus: string; onFocus: (id: string) => void }) {
-  const parts = text.split(/(\[(?:ev_[a-z0-9_]+|report)\])/g);
-  return <p className="whitespace-pre-wrap text-sm leading-6 text-[#10233d]">{parts.map((p, i) => { const m = p.match(/^\[(ev_[a-z0-9_]+|report)\]$/); return m ? <Chip key={i} id={m[1]} focus={focus} onFocus={onFocus} /> : <span key={i}>{p}</span>; })}</p>;
+function AccountView({ caseId, id, onAsk }: { caseId: string; id: string; onAsk: (q: string) => void }) {
+  const [a, setA] = useState<V3Account | null>(null);
+  const [err, setErr] = useState('');
+  useEffect(() => { setA(null); setErr(''); getV3Account(caseId, id).then(setA).catch((e) => setErr(String(e.message || e))); }, [caseId, id]);
+  if (err) return <p className="rounded-lg bg-[#fff7e3] p-3 text-sm text-[#b45309]">{err}</p>;
+  if (!a) return <p className="text-sm text-[#607590]">Loading {id}…</p>;
+  if (!a.found) return <p className="text-sm text-[#607590]">No transactions for {id} before this alert.</p>;
+  const side = (title: string, s?: V3Account['sent']) => <Box title={title}>{!s?.total ? <p className="text-sm text-[#9eb2c9]">None</p> : <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-sm">
+    <dt className="text-[#607590]">Payments</dt><dd>{s.total} · {s.last_7d} in 7 d · {s.last_24h} in 24 h</dd>
+    <dt className="text-[#607590]">Counterparties</dt><dd>{s.counterparties} · {s.counterparties_7d} in 7 d</dd>
+    <dt className="text-[#607590]">Median</dt><dd>{s.median_amount?.toLocaleString()} {s.main_currency}</dd>
+    <dt className="text-[#607590]">Largest</dt><dd>{s.largest_amount?.toLocaleString()} {s.main_currency}</dd>
+    <dt className="text-[#607590]">Formats</dt><dd>{Object.entries(s.formats ?? {}).map(([k, v]) => `${k} ${v}`).join(', ')}</dd></dl>}</Box>;
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-mono text-lg font-extrabold">{a.account}</h3>
+      <p className="text-sm text-[#607590]">{a.role_in_case} · first seen {String(a.first_seen).replace('T', ' ').slice(0, 16)} · {a.transactions_before_alert} transactions before the alert</p></div>
+      <button onClick={() => onAsk(`Tell me about account ${a.account}: what is its role in this case and is its activity normal?`)} className="rounded-lg border border-[#c9d9ea] px-3 py-1.5 text-xs font-bold text-[#0877ff]">Ask about this account</button></div>
+    {a.linked_case_accounts?.length ? <p className="text-sm"><span className="text-[#607590]">Also deals with accounts in this case: </span>{a.linked_case_accounts.filter((x) => x !== a.account).map((x) => <span key={x} className="mr-2"><Acct id={x} /></span>)}</p> : null}
+    <div className="grid gap-4 md:grid-cols-2">{side('Sent', a.sent)}{side('Received', a.received)}</div>
+    <Box title={`Latest ${a.recent?.length ?? 0} transactions before the alert`}><div className="max-h-[340px] overflow-auto"><table className="w-full text-left text-xs"><thead className="sticky top-0 bg-white text-[10px] uppercase text-[#607590]"><tr><th className="py-1">Time</th><th>Direction</th><th>Counterparty</th><th className="text-right">Amount</th><th className="pl-3">Format</th></tr></thead>
+      <tbody>{a.recent?.map((t, i) => <tr key={i} className={`border-t border-[#f2f6fb] ${t.in_case ? 'bg-[#f8fbff]' : ''}`}><td className="whitespace-nowrap py-1 pr-2">{t.time.replace('T', ' ').slice(5, 16)}</td><td className={t.direction === 'sent' ? 'text-[#c81e3a]' : 'text-[#059669]'}>{t.direction}</td>
+        <td className="pr-2"><Acct id={t.counterparty} />{t.in_case && <span className="ml-1 text-[10px] text-[#607590]">({t.in_case})</span>}</td><td className="whitespace-nowrap text-right">{t.amount.toLocaleString()} {t.currency}</td><td className="pl-3 text-[#607590]">{t.format}</td></tr>)}</tbody></table></div></Box>
+    <p className="text-[11px] text-[#9eb2c9]">{a.note}</p>
+  </div>;
 }
 
-function Ask({ caseId, enabled, focus, onFocus }: { caseId: string; enabled: boolean; focus: string; onFocus: (id: string) => void }) {
-  const [turns, setTurns] = useState<V3Turn[]>([]);
-  const [q, setQ] = useState('');
+function Ask({ caseId, initial, enabled, draft, setDraft }: { caseId: string; initial: V3Turn[]; enabled: boolean; draft: string; setDraft: (q: string) => void }) {
+  const [turns, setTurns] = useState<V3Turn[]>(initial);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { setTurns([]); setErr(''); }, [caseId]);
+  useEffect(() => { setTurns(initial); setErr(''); }, [caseId, initial]);
   useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }); }, [turns, busy]);
   const send = async (question: string) => {
     if (!question.trim() || busy) return;
-    const history = turns; setTurns([...history, { role: 'user', content: question }]); setQ(''); setBusy(true); setErr('');
-    try { const a = await askV3(caseId, question, history); setTurns((t) => [...t, { role: 'assistant', content: a.answer, meta: a }]); }
-    catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
+    setTurns((t) => [...t, { role: 'user', content: question }]); setDraft(''); setBusy(true); setErr('');
+    try { const a = await askV3(caseId, question); setTurns((t) => [...t, { role: 'assistant', content: a.answer, meta: a }]); }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); setTurns((t) => t.slice(0, -1)); setDraft(question); }
     finally { setBusy(false); }
   };
   const warn = (m?: V3Turn['meta']) => !m ? [] : [
     ...(m.checks.invalid_citations.length ? [`unknown evidence ${m.checks.invalid_citations.join(', ')}`] : []),
-    ...(m.checks.unknown_accounts?.length ? [`accounts not in case ${m.checks.unknown_accounts.join(', ')}`] : []),
-    ...(m.checks.ungrounded_numbers.length ? [`numbers not in case ${m.checks.ungrounded_numbers.join(', ')}`] : []),
+    ...(m.checks.unknown_accounts?.length ? [`accounts not in the case ${m.checks.unknown_accounts.join(', ')}`] : []),
+    ...(m.checks.ungrounded_numbers.length ? [`numbers not in the case ${m.checks.ungrounded_numbers.join(', ')}`] : []),
     ...(m.checks.uncited ? ['no evidence cited'] : [])];
   return <div className="flex min-h-[460px] flex-col">
-    {!enabled && <p className="mb-3 rounded-lg bg-[#fff7e3] p-2 text-xs text-[#b45309]">Questions are off: the Modal server is not configured (V3_CHAT_BACKEND).</p>}
+    {!enabled && <p className="mb-3 rounded-lg bg-[#fff7e3] p-2 text-xs text-[#b45309]">Questions are off: the Modal server is not configured (V3_CHAT_BACKEND). Saved answers still show.</p>}
     <div className="flex-1 space-y-3 overflow-auto">
-      {turns.length === 0 && <div className="py-6 text-center"><p className="text-sm text-[#607590]">Ask anything about this alert. Answers use only this case's evidence and cite it.</p>
+      {turns.length === 0 && <div className="py-6 text-center"><p className="text-sm text-[#607590]">Ask anything about this alert. Answers use only this case's evidence, cite it, and are saved with the case.</p>
         <div className="mt-3 flex flex-wrap justify-center gap-1.5">{SUGGESTED.map((s) => <button key={s} disabled={!enabled || busy} onClick={() => void send(s)} className="rounded-full border border-[#c9d9ea] bg-white px-3 py-1 text-xs text-[#0877ff] hover:bg-[#eaf3ff] disabled:opacity-40">{s}</button>)}</div></div>}
       {turns.map((t, i) => t.role === 'user'
         ? <div key={i} className="ml-auto w-fit max-w-[80%] rounded-2xl rounded-br-sm bg-[#10233d] px-3 py-2 text-sm text-white">{t.content}</div>
-        : <div key={i} className="max-w-[90%]"><div className="rounded-2xl rounded-bl-sm border border-[#dce7f2] bg-[#f8fbff] px-3 py-2"><Answer text={t.content} focus={focus} onFocus={onFocus} /></div>
-          <p className="mt-1 pl-1 text-[10px] text-[#9eb2c9]">{t.meta?.latency_s.toFixed(1)} s · {warn(t.meta).length ? <span className="font-bold text-[#b45309]">check: {warn(t.meta).join(' · ')}</span> : 'citations and numbers verified'}</p></div>)}
+        : <div key={i} className="max-w-[90%]"><div className="whitespace-pre-wrap rounded-2xl rounded-bl-sm border border-[#dce7f2] bg-[#f8fbff] px-3 py-2 text-sm leading-6 text-[#10233d]"><Rich text={t.content} /></div>
+          <p className="mt-1 pl-1 text-[10px] text-[#9eb2c9]">{t.at ? `${t.at.replace('T', ' ').slice(5, 16)} · ` : ''}{t.meta ? `${t.meta.latency_s.toFixed(1)} s · ` : ''}{warn(t.meta).length ? <span className="font-bold text-[#b45309]">check: {warn(t.meta).join(' · ')}</span> : 'citations and numbers verified'}</p></div>)}
       {busy && <p className="text-xs text-[#607590]">Reading the case… (after a pause the GPU takes a few minutes to wake)</p>}
       <div ref={end} />
     </div>
     {err && <p className="mt-2 rounded-lg bg-[#fff7e3] p-2 text-xs text-[#b45309]">{err}</p>}
-    <form className="mt-3 flex gap-2 border-t border-[#eef3f9] pt-3" onSubmit={(e) => { e.preventDefault(); void send(q); }}>
-      <input value={q} onChange={(e) => setQ(e.target.value)} disabled={!enabled} placeholder="Ask about this alert…" className="h-10 min-w-0 flex-1 rounded-xl border border-[#c9d9ea] bg-white px-3 text-sm" />
-      <button disabled={!enabled || busy || !q.trim()} className="rounded-xl bg-[#0877ff] px-4 text-sm font-bold text-white disabled:opacity-40">Ask</button></form>
+    <form className="mt-3 flex gap-2 border-t border-[#eef3f9] pt-3" onSubmit={(e) => { e.preventDefault(); void send(draft); }}>
+      <input value={draft} onChange={(e) => setDraft(e.target.value)} disabled={!enabled} placeholder="Ask about this alert…" className="h-10 min-w-0 flex-1 rounded-xl border border-[#c9d9ea] bg-white px-3 text-sm" />
+      <button disabled={!enabled || busy || !draft.trim()} className="rounded-xl bg-[#0877ff] px-4 text-sm font-bold text-white disabled:opacity-40">Ask</button>
+      {turns.length > 0 && <button type="button" onClick={() => void clearChatV3(caseId).then(() => setTurns([]))} className="px-1 text-xs text-[#9eb2c9] hover:text-[#607590]">Clear</button>}</form>
   </div>;
 }
 
 function Outcomes({ queue }: { queue: V3QueueRow[] }) {
   const decided = queue.filter((r) => r.decision);
-  const count = (a: string) => decided.filter((r) => r.decision === a).length;
-  const piles = [{ name: 'Likely laundering (Supported)', n: 297, l: 280, ok: 17 }, { name: 'Lower priority or needs more info', n: 203, l: 109, ok: 94 }];
+  const piles = [{ name: 'Likely laundering', n: 297, l: 280, ok: 17 }, { name: 'Lower priority or needs more info', n: 203, l: 109, ok: 94 }];
   return <div className="grid gap-4 xl:grid-cols-2">
     <Panel title="How the investigator sorts the queue (frozen test, 500 alerts)">
-      <p className="-mt-2 mb-4 text-sm text-[#607590]">Before the investigator, 78% of alerts are laundering. Its first pile is 94% laundering; the second pile still holds 109 laundering cases, so it is reviewed later, never auto-closed.</p>
+      <p className="-mt-2 mb-4 text-sm text-[#607590]">Before the investigator, 78% of alerts are laundering. Its first pile is 94% laundering; the second still holds 109 laundering cases, so it is reviewed later, never auto-closed.</p>
       {piles.map((p) => <div key={p.name} className="mb-4"><div className="mb-1 flex justify-between text-sm font-bold"><span>{p.name}</span><span>{p.n} alerts</span></div>
         <div className="flex h-8 gap-0.5 overflow-hidden rounded-md text-xs font-bold text-white"><span className="flex items-center bg-[#c81e3a] px-2" style={{ width: `${(p.l / p.n) * 100}%` }}>{p.l} laundering</span><span className="flex items-center bg-[#10b981] px-2" style={{ width: `${(p.ok / p.n) * 100}%` }}>{p.ok > 30 ? `${p.ok} legitimate` : p.ok}</span></div></div>)}
       <p className="text-xs text-[#607590]">Source: results/final_v3.json (tag final-test-v1). Balanced accuracy: investigator 0.747, rules 0.689, score only 0.661.</p>
     </Panel>
     <Panel title="Why each model is in the flow">
-      <table className="w-full text-left text-[13px]"><thead className="text-[10px] uppercase text-[#607590]"><tr><th className="py-1.5 pr-2">Model</th><th className="pr-2">Step</th><th>Job</th></tr></thead><tbody className="align-top">
-        {[['M4 XGBoost', 'Queue', 'Scores every transaction cheaply and raises the alert'], ['Llama dropout', 'Workspace', 'Reads the evidence, writes the cited report, sorts the queue'], ['Base Llama', 'Workspace', 'Answers the analyst’s questions from the case only'], ['Rules', 'Fallback', 'Used when a report fails verification; baseline to beat'], ['Score only', 'Proof', 'Shows the LLM is not copying the detector score'], ['Gemma', 'Selection', 'Larger model tried; lower accuracy and 3× slower']].map(([m, s, j]) => <tr key={m} className="border-t border-[#eef3f9]"><td className="py-2 pr-2 font-bold">{m}</td><td className="pr-2">{s}</td><td className="text-[#607590]">{j}</td></tr>)}</tbody></table>
-      <p className="mt-4 text-sm font-bold">Decisions this session: {decided.length}</p>
-      <p className="text-xs text-[#607590]">{ACTIONS.map((a) => `${ACTION_TEXT[a.id]} ${count(a.id)}`).join(' · ')}</p>
+      <table className="w-full text-left text-[13px]"><tbody className="align-top">
+        {[['M4 XGBoost', 'Scores every transaction cheaply and raises the alert'], ['Llama dropout', 'Reads the evidence, writes the cited report, sorts the queue'], ['Base Llama', 'Answers the analyst’s questions from the case only'], ['Code checks', 'Normal vs now, source of funds, round trips, account history'], ['Rules', 'Fallback when a report fails verification; baseline to beat'], ['Score only', 'Shows the LLM is not copying the detector score'], ['Gemma', 'Larger model tried; lower accuracy and 3× slower']].map(([m, j]) => <tr key={m} className="border-t border-[#eef3f9]"><td className="w-[30%] py-2 pr-2 font-bold">{m}</td><td className="text-[#607590]">{j}</td></tr>)}</tbody></table>
+      <p className="mt-4 text-sm font-bold">Decisions so far: {decided.length}</p>
+      <p className="text-xs text-[#607590]">{ACTIONS.map((a) => `${ACTION_TEXT[a.id]} ${decided.filter((r) => r.decision === a.id).length}`).join(' · ')}</p>
     </Panel>
   </div>;
 }
 
-type Tab = 'overview' | 'checks' | 'network' | 'ask' | 'report';
-const TABS: { id: Tab; label: string }[] = [{ id: 'overview', label: 'Overview' }, { id: 'checks', label: 'Normal vs now' }, { id: 'network', label: 'Network' }, { id: 'ask', label: 'Ask' }, { id: 'report', label: 'Full report' }];
-const DOT: Record<string, string> = { SUPPORTED: 'bg-[#c81e3a]', INSUFFICIENT_EVIDENCE: 'bg-[#f59e0b]', NOT_SUPPORTED: 'bg-[#9eb2c9]' };
-
-function Box({ title, children, className = '' }: { title: string; children: React.ReactNode; className?: string }) {
-  return <div className={`min-w-0 rounded-xl border border-[#e3ebf4] bg-white p-4 ${className}`}><p className="mb-2 text-xs font-bold text-[#607590]">{title}</p>{children}</div>;
-}
-
 export default function CaseWorkflowPage() {
-  const [source, setSource] = useState<V3Source>('dev');
+  const start = useMemo(() => { const h = parseRoute(window.location.hash); return h.c ? h : parseRoute(store.get(ROUTE_KEY) || '#/cases'); }, []);
+  const prefs = useMemo(() => { try { return JSON.parse(store.get(PREFS_KEY) || '{}') as { source?: V3Source; filter?: 'open' | 'decided' | 'all'; truth?: boolean }; } catch { return {}; } }, []);
+  const [source, setSource] = useState<V3Source>(prefs.source ?? (start.c.startsWith('test_') ? 'replay' : 'dev'));
   const [view, setView] = useState<'work' | 'outcomes'>('work');
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>(start.t);
+  const [account, setAccount] = useState(start.a);
   const [queue, setQueue] = useState<V3QueueRow[]>([]);
-  const [filter, setFilter] = useState<'open' | 'decided' | 'all'>('open');
+  const [filter, setFilter] = useState<'open' | 'decided' | 'all'>(prefs.filter ?? 'open');
   const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(start.c);
   const [c, setC] = useState<V3WorkCase | null>(null);
   const [focus, setFocus] = useState('');
   const [status, setStatus] = useState({ llm_enabled: false, chat_enabled: false });
-  const [showTruth, setShowTruth] = useState(false);
+  const [showTruth, setShowTruth] = useState(Boolean(prefs.truth));
   const [pending, setPending] = useState<V3Decision['action'] | null>(null);
   const [note, setNote] = useState('');
+  const [draft, setDraft] = useState('');
   const [live, setLive] = useState<{ report: V3Report; latency_s: number } | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => { getV3StatusFull().then(setStatus).catch(() => undefined); }, []);
-  useEffect(() => { setQueue([]); setSelected(''); getV3Queue(source).then((r) => { setQueue(r.items); setSelected((r.items.find((x) => !x.decision) ?? r.items[0])?.case_id ?? ''); }).catch((e) => setError(String(e.message || e))); }, [source]);
+  useEffect(() => { store.set(PREFS_KEY, JSON.stringify({ source, filter, truth: showTruth })); }, [source, filter, showTruth]);
+  useEffect(() => {
+    setQueue([]);
+    getV3Queue(source).then((r) => { setQueue(r.items); setSelected((cur) => r.items.some((x) => x.case_id === cur) ? cur : (r.items.find((x) => !x.decision) ?? r.items[0])?.case_id ?? ''); })
+      .catch((e) => setError(String(e.message || e)));
+  }, [source]);
   useEffect(() => { if (!selected) return; setC(null); setFocus(''); setNote(''); setPending(null); setLive(null); getV3WorkCase(selected).then(setC).catch((e) => setError(String(e.message || e))); }, [selected]);
+  useEffect(() => { // keep the place in the URL and in local storage
+    if (!selected) return;
+    const route = `#/cases/${selected}/${tab}${tab === 'accounts' && account ? `/${account}` : ''}`;
+    window.history.replaceState(null, '', route); store.set(ROUTE_KEY, route);
+  }, [selected, tab, account]);
+  useEffect(() => { listRef.current?.querySelector('[data-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [selected, queue.length]);
 
   const shown = useMemo(() => queue.map((r, i) => ({ r, i })).filter(({ r }) => (filter === 'all' || (filter === 'open' ? !r.decision : Boolean(r.decision)))
     && (!search || `${r.from} ${r.to} ${r.case_id}`.toLowerCase().includes(search.toLowerCase()))), [queue, filter, search]);
-  const open = queue.filter((r) => !r.decision).length;
   const report: V3Report | undefined = live?.report ?? (c ? c.reports[c.primary]?.report : undefined);
   const verdict = report?.verification?.final_verdict ?? report?.assessment.verdict;
   const rank = queue.findIndex((r) => r.case_id === selected);
   const evidence = c?.case.evidence.find((e) => e.id === focus);
-  const unusual = c?.view.normal_vs_now.filter((r) => r.status === 'unusual') ?? [];
-  const onFocus = (id: string) => setFocus(id);
+  const caseAccounts = useMemo(() => new Set(c?.view.accounts.map((a) => a.account) ?? []), [c]);
+  const sender = String(c?.case.alert.from_account ?? '');
+  const openAccount = (id: string) => { setAccount(id || sender); setTab('accounts'); };
+  const askAbout = (q: string) => { setDraft(q); setTab('ask'); };
 
   const decide = async () => {
     if (!c || !pending) return; setBusy('decide');
     try { const d = await decideV3(c.case_id, pending, note); setC({ ...c, decision: d }); setPending(null); setQueue((q) => q.map((r) => r.case_id === c.case_id ? { ...r, decision: pending } : r)); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); }
   };
-  const nextCase = () => { const next = queue.slice(rank + 1).find((r) => !r.decision) ?? queue.find((r) => !r.decision && r.case_id !== selected); if (next) setSelected(next.case_id); };
+  const nextCase = () => { const next = queue.slice(rank + 1).find((r) => !r.decision) ?? queue.find((r) => !r.decision && r.case_id !== selected); if (next) { setSelected(next.case_id); setTab('overview'); } };
   const runLive = async () => { if (!c) return; setBusy('llm'); try { setLive(await runV3(c.case_id, 'llm')); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); } };
 
-  return <PageShell title="Case workflow" subtitle="Pick an alert, review it, decide. Every finding links to its evidence."
+  return <PageShell title="Case workflow" subtitle="Pick an alert, review it, decide. Every finding links to its evidence; your place, questions and decisions are saved."
     action={<div className="flex rounded-xl border border-[#c9d9ea] bg-white p-1">{(['work', 'outcomes'] as const).map((t) => <button key={t} onClick={() => setView(t)} className={`rounded-lg px-4 py-1.5 text-sm font-bold ${view === t ? 'bg-[#10233d] text-white' : 'text-[#48658a]'}`}>{t === 'work' ? 'Cases' : 'Outcomes'}</button>)}</div>}>
     {error && <p className="mb-3 cursor-pointer rounded-xl bg-[#fff7e3] p-3 text-sm text-[#b45309]" onClick={() => setError('')}>{error} (click to dismiss)</p>}
     {view === 'outcomes' ? <Outcomes queue={queue} /> : <div className="grid gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
 
       <aside className="flex max-h-[calc(100vh-150px)] min-w-0 flex-col rounded-2xl border border-[#dce7f2] bg-white lg:sticky lg:top-20">
         <div className="space-y-2 border-b border-[#eef3f9] p-3">
-          <div className="flex items-center justify-between"><p className="text-sm font-bold">Queue <span className="font-normal text-[#607590]">· {open} open</span></p>
+          <div className="flex items-center justify-between"><p className="text-sm font-bold">Queue <span className="font-normal text-[#607590]">· {queue.filter((r) => !r.decision).length} open</span></p>
             <select value={source} onChange={(e) => setSource(e.target.value as V3Source)} className="rounded-lg border border-[#dce7f2] px-1.5 py-1 text-xs"><option value="dev">Dev (400)</option><option value="replay">Live replay</option></select></div>
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search account" className="h-8 w-full rounded-lg border border-[#dce7f2] px-2 text-xs" />
           <div className="flex gap-1">{(['open', 'decided', 'all'] as const).map((f) => <button key={f} onClick={() => setFilter(f)} className={`flex-1 rounded-md py-1 text-xs font-bold capitalize ${filter === f ? 'bg-[#10233d] text-white' : 'bg-[#f2f6fb] text-[#48658a]'}`}>{f}</button>)}</div>
         </div>
-        <ul className="flex-1 overflow-auto">{shown.map(({ r, i }) => <li key={r.case_id}><button onClick={() => setSelected(r.case_id)} className={`flex w-full items-center gap-2 border-b border-[#f2f6fb] px-3 py-2 text-left ${selected === r.case_id ? 'bg-[#eaf3ff]' : 'hover:bg-[#f8fbff]'}`}>
+        <ul ref={listRef} className="flex-1 overflow-auto">{shown.map(({ r, i }) => <li key={r.case_id}><button data-selected={selected === r.case_id} onClick={() => { setSelected(r.case_id); setTab('overview'); }} className={`flex w-full items-center gap-2 border-b border-[#f2f6fb] px-3 py-2 text-left ${selected === r.case_id ? 'bg-[#eaf3ff]' : 'hover:bg-[#f8fbff]'}`}>
           <span className={`size-2 shrink-0 rounded-full ${DOT[r.verdict] ?? 'bg-[#dce7f2]'}`} title={VERDICT[r.verdict]?.text} />
           <span className="min-w-0 flex-1"><span className="block truncate font-mono text-[11px] font-bold text-[#10233d]">{r.from} → {r.to}</span>
-            <span className="block truncate text-[10px] text-[#607590]">#{i + 1} · {Number(r.amount).toLocaleString()} {r.currency}{r.pattern ? ` · ${r.pattern.replace(/_/g, ' ').toLowerCase()}` : ''}</span></span>
+            <span className="block truncate text-[10px] text-[#607590]">#{i + 1} · {Number(r.amount).toLocaleString()} {r.currency}{r.verdict === 'SUPPORTED' ? ` · ${r.risk.toLowerCase()}` : ''}</span></span>
           {r.decision ? <span className="rounded bg-[#10233d] px-1.5 py-0.5 text-[9px] font-bold text-white">{ACTION_TEXT[r.decision]}</span>
-            : showTruth && r.is_laundering != null ? <span className={`text-[9px] font-bold ${r.is_laundering ? 'text-[#c81e3a]' : 'text-[#059669]'}`}>{r.is_laundering ? 'L' : 'OK'}</span>
-            : <span className="font-mono text-[10px] text-[#9eb2c9]">{r.score.toFixed(2)}</span>}
+            : showTruth && r.is_laundering != null ? <span className={`text-[9px] font-bold ${r.is_laundering ? 'text-[#c81e3a]' : 'text-[#059669]'}`}>{r.is_laundering ? 'laund.' : 'legit'}</span> : null}
         </button></li>)}{!shown.length && <li className="p-4 text-center text-xs text-[#9eb2c9]">No alerts here.</li>}</ul>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#eef3f9] px-3 py-2 text-[10px] text-[#607590]">
           <span><span className="mr-1 inline-block size-2 rounded-full bg-[#c81e3a]" />likely</span><span><span className="mr-1 inline-block size-2 rounded-full bg-[#f59e0b]" />needs info</span><span><span className="mr-1 inline-block size-2 rounded-full bg-[#9eb2c9]" />lower</span>
           {source === 'dev' && <label className="ml-auto flex items-center gap-1"><input type="checkbox" checked={showTruth} onChange={(e) => setShowTruth(e.target.checked)} />truth</label>}</div>
       </aside>
 
+      <Ctx.Provider value={{ focus, setFocus, openAccount, caseAccounts: new Set([sender, ...caseAccounts]) }}>
       <section className="min-w-0">{!c || !report ? <div className="rounded-2xl border border-[#dce7f2] bg-white p-6 text-sm text-[#607590]">{selected ? 'Loading case…' : 'Pick an alert from the queue.'}</div> : <div className="rounded-2xl border border-[#dce7f2] bg-white">
         <header className="border-b border-[#eef3f9] p-5 pb-0">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0"><p className="text-xs text-[#607590]">#{rank + 1} in queue · {c.case_id}{live ? ' · live report' : ''}</p>
-              <h2 className="mt-0.5 font-mono text-xl font-extrabold text-[#10233d]">{String(c.case.alert.from_account)} → {String(c.case.alert.to_account)}</h2>
+              <h2 className="mt-0.5 text-xl font-extrabold"><Acct id={sender} /> <span className="text-[#9eb2c9]">→</span> <Acct id={String(c.case.alert.to_account)} /></h2>
               <p className="mt-0.5 text-sm text-[#304a6b]">{Number(c.case.alert.amount_paid).toLocaleString()} {String(c.case.alert.payment_currency)} · {String(c.case.alert.payment_format)} · {String(c.case.alert.time).replace('T', ' ').slice(0, 16)}</p></div>
             <div className="flex flex-col items-end gap-1"><Verdict v={verdict} />
-              <span className="text-xs text-[#607590]">{verdict === 'SUPPORTED' ? `${report.assessment.pattern.replace(/_/g, ' ').toLowerCase()} · risk ${report.assessment.risk_level.toLowerCase()} · ` : ''}score {Number(c.case.detector.score).toFixed(3)}</span>
-              {showTruth && c.label && <span className={`text-[10px] font-bold ${c.label.is_laundering ? 'text-[#c81e3a]' : 'text-[#059669]'}`}>truth: {c.label.is_laundering ? 'laundering' : 'legitimate'}</span>}</div>
+              <span className="text-xs text-[#607590]">{verdict === 'SUPPORTED' ? `risk ${report.assessment.risk_level.toLowerCase()} · pattern guess: ${report.assessment.pattern.replace(/_/g, ' ').toLowerCase()} · ` : ''}score {Number(c.case.detector.score).toFixed(3)}</span>
+              {showTruth && c.label && <span className={`text-[10px] font-bold ${c.label.is_laundering ? 'text-[#c81e3a]' : 'text-[#059669]'}`}>truth: {c.label.is_laundering ? `laundering${c.label.pattern ? `, ${c.label.pattern.replace(/_/g, ' ').toLowerCase()}` : ''}` : 'legitimate'}</span>}</div>
           </div>
-          <div className="mt-4 rounded-xl bg-[#f5f9fd] p-3">{c.decision
-            ? <div className="flex flex-wrap items-center gap-3 text-sm"><span className="rounded-full bg-[#10233d] px-3 py-1 font-bold text-white">{ACTION_TEXT[c.decision.action]}</span><span className="min-w-0 flex-1 truncate text-[#607590]">{c.decision.note || 'no reason given'}</span>
+          <p className="mt-3 rounded-lg border-l-4 border-[#c81e3a] bg-[#fdf6f7] px-3 py-2 text-sm leading-6 text-[#10233d]"><Rich text={c.view.summary.story} /></p>
+          <div className="mt-3 rounded-xl bg-[#f5f9fd] p-3">{c.decision
+            ? <div className="flex flex-wrap items-center gap-3 text-sm"><span className="rounded-full bg-[#10233d] px-3 py-1 font-bold text-white">{ACTION_TEXT[c.decision.action]}</span><span className="min-w-0 flex-1 truncate text-[#607590]">{c.decision.note || 'no reason given'} · {c.decision.at.replace('T', ' ').slice(5, 16)}</span>
               <button onClick={() => setC({ ...c, decision: null })} className="text-xs font-bold text-[#0877ff]">Change</button><button onClick={nextCase} className="rounded-lg bg-[#0877ff] px-3 py-1.5 text-xs font-bold text-white">Next alert →</button></div>
             : pending ? <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void decide(); }}>
               <span className="text-sm font-bold">{ACTIONS.find((a) => a.id === pending)?.label}:</span>
               <input autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason (kept with the decision)" className="h-9 min-w-[200px] flex-1 rounded-lg border border-[#c9d9ea] bg-white px-3 text-sm" />
               <button disabled={busy === 'decide'} className="rounded-lg bg-[#10233d] px-3 py-2 text-xs font-bold text-white">Save</button><button type="button" onClick={() => setPending(null)} className="text-xs font-bold text-[#607590]">Cancel</button></form>
             : <div className="flex flex-wrap items-center gap-2"><span className="mr-1 text-xs font-bold text-[#607590]">Decide</span>{ACTIONS.map((a) => <button key={a.id} onClick={() => setPending(a.id)} className={`rounded-lg px-3 py-1.5 text-xs font-bold ${a.style}`}>{a.label}</button>)}</div>}</div>
-          <nav className="mt-4 flex gap-1 overflow-x-auto">{TABS.map((t) => <button key={t.id} onClick={() => setTab(t.id)} className={`whitespace-nowrap border-b-2 px-3 pb-2.5 text-sm font-bold ${tab === t.id ? 'border-[#0877ff] text-[#10233d]' : 'border-transparent text-[#9eb2c9] hover:text-[#48658a]'}`}>{t.label}{t.id === 'checks' && unusual.length ? <span className="ml-1.5 rounded-full bg-[#fff0f2] px-1.5 text-[10px] text-[#c81e3a]">{unusual.length}</span> : null}</button>)}</nav>
+          <nav className="mt-4 flex gap-1 overflow-x-auto">{TABS.map((t) => <button key={t.id} onClick={() => setTab(t.id)} className={`whitespace-nowrap border-b-2 px-3 pb-2.5 text-sm font-bold ${tab === t.id ? 'border-[#0877ff] text-[#10233d]' : 'border-transparent text-[#9eb2c9] hover:text-[#48658a]'}`}>{t.label}
+            {t.id === 'checks' && c.view.summary.unusual_count ? <span className="ml-1.5 rounded-full bg-[#fff0f2] px-1.5 text-[10px] text-[#c81e3a]">{c.view.summary.unusual_count}</span> : null}
+            {t.id === 'ask' && c.chat.length ? <span className="ml-1.5 rounded-full bg-[#eaf3ff] px-1.5 text-[10px] text-[#0877ff]">{c.chat.length / 2}</span> : null}</button>)}</nav>
         </header>
 
         <div className="p-5">
           {tab === 'overview' && <div className="grid gap-4 xl:grid-cols-2">
-            <Box title={`What stands out · ${unusual.length} of ${c.view.normal_vs_now.length} checks`}>{unusual.length ? <ul className="space-y-2">{unusual.map((u) => <li key={u.check} className="text-sm"><span className="font-bold text-[#10233d]">{u.check}</span><br /><span className="text-[#c81e3a]">{u.now}</span>{u.usual && <span className="text-[#607590]"> · usual: {u.usual}</span>}</li>)}</ul> : <p className="text-sm text-[#607590]">Nothing unusual against this account's own history.</p>}
-              <button onClick={() => setTab('checks')} className="mt-3 text-xs font-bold text-[#0877ff]">All checks →</button></Box>
-            <Box title="Next steps"><ol className="list-decimal space-y-1.5 pl-4 text-sm text-[#10233d]">{c.view.next_steps.map((s) => <li key={s.step}>{s.step}</li>)}</ol></Box>
-            <Box title="Investigator report" className="xl:col-span-2"><div className="grid gap-4 md:grid-cols-2"><Claims title="Evidence for the alert" claims={report.supporting} focus={focus} onFocus={onFocus} /><div><Claims title="Evidence against" claims={report.contradicting} focus={focus} onFocus={onFocus} />
-              {report.missing.length > 0 && <><p className="mt-3 text-xs font-bold text-[#607590]">Missing</p><ul className="mt-1 list-disc pl-4 text-sm text-[#304a6b]">{report.missing.map((m) => <li key={m}>{m}</li>)}</ul></>}</div></div></Box>
+            <Box title={`What stands out, most extreme first · ${c.view.summary.unusual_count} of ${c.view.summary.checks} checks`}>{c.view.summary.unusual.length ? <ul className="space-y-2">{c.view.summary.unusual.map((u) => <li key={u.check} className="text-sm"><span className="font-bold text-[#10233d]">{u.check}</span> <Chip id={u.evidence_id} /><br /><span className="text-[#c81e3a]"><Rich text={u.now} /></span>{u.usual && <span className="text-[#607590]"> · <Rich text={u.usual} /></span>}</li>)}</ul> : <p className="text-sm text-[#607590]">Nothing unusual against this account's own history.</p>}</Box>
+            <Box title="Next steps">{<ol className="list-decimal space-y-1.5 pl-4 text-sm text-[#10233d]">{c.view.next_steps.map((s) => <li key={s.step}><Rich text={s.step} /></li>)}</ol>}</Box>
+            <Box title="Investigator: evidence for the alert"><Claims claims={report.supporting} /></Box>
+            <Box title="Evidence against, and what looks normal"><Claims claims={report.contradicting} />
+              {c.view.summary.normal.length > 0 && <ul className="mt-2 space-y-1 border-t border-[#eef3f9] pt-2 text-sm text-[#304a6b]">{c.view.summary.normal.map((n) => <li key={n.check}><span className="mr-2 inline-block size-2 rounded-full bg-[#10b981]" />{n.check}: <Rich text={n.now} /></li>)}</ul>}
+              {report.missing.length > 0 && <><p className="mt-3 text-xs font-bold text-[#607590]">Missing</p><ul className="mt-1 list-disc pl-4 text-sm text-[#304a6b]">{report.missing.map((m) => <li key={m}>{m}</li>)}</ul></>}</Box>
           </div>}
 
-          {tab === 'checks' && <><NormalVsNow rows={[...c.view.normal_vs_now].sort((a, b) => ['unusual', 'info', 'normal'].indexOf(a.status) - ['unusual', 'info', 'normal'].indexOf(b.status))} focus={focus} onFocus={onFocus} />
-            <p className="mt-3 text-xs text-[#607590]">This payment against the accounts' own history and the market. Red unusual, grey context, green normal. Computed by code; data starts Sep 1.</p></>}
+          {tab === 'checks' && <><Checks rows={[...c.view.normal_vs_now].sort((a, b) => ['unusual', 'info', 'normal'].indexOf(a.status) - ['unusual', 'info', 'normal'].indexOf(b.status) || b.severity - a.severity)} />
+            <p className="mt-3 text-xs text-[#607590]">This payment against the accounts' own history and the market. Red unusual, grey context, green normal. Computed by code from the case evidence and the account history before the alert; data starts Sep 1.</p></>}
 
-          {tab === 'network' && <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]"><div><Network net={c.view.network} focus={focus} onFocus={onFocus} /><p className="mt-1 text-xs text-[#607590]">Red line: the alert payment. Click a line to see its evidence.</p></div>
-            <Box title="Payments shown"><ul className="max-h-[360px] space-y-1.5 overflow-auto text-xs">{c.view.network.edges.map((e, i) => <li key={i}><button onClick={() => setFocus(e.evidence_id)} className={`w-full rounded-md px-2 py-1 text-left ${focus === e.evidence_id ? 'bg-[#eaf3ff]' : 'hover:bg-[#f5f9fd]'}`}><span className="font-mono">{e.from} → {e.to}</span><br /><span className="text-[#607590]">{e.amount != null ? Number(e.amount).toLocaleString() : ''} {e.currency} · {String(e.time ?? '').replace('T', ' ').slice(5, 16)} · {e.evidence_id}</span></button></li>)}</ul></Box></div>}
+          {tab === 'accounts' && <div className="grid gap-4 xl:grid-cols-[220px_minmax(0,1fr)]">
+            <ul className="space-y-0.5 text-sm">{c.view.accounts.map((a) => <li key={a.account}><button onClick={() => setAccount(a.account)} className={`w-full rounded-lg px-2 py-1.5 text-left ${(account || sender) === a.account ? 'bg-[#eaf3ff]' : 'hover:bg-[#f5f9fd]'}`}><span className="block font-mono text-xs font-bold">{a.account}</span><span className="text-[11px] text-[#607590]">{a.role_text}</span></button></li>)}
+              {account && !caseAccounts.has(account) && <li><button className="w-full rounded-lg bg-[#eaf3ff] px-2 py-1.5 text-left"><span className="block font-mono text-xs font-bold">{account}</span><span className="text-[11px] text-[#607590]">opened from a link</span></button></li>}</ul>
+            <AccountView caseId={c.case_id} id={account || sender} onAsk={askAbout} /></div>}
 
-          {tab === 'ask' && <Ask caseId={c.case_id} enabled={status.chat_enabled} focus={focus} onFocus={onFocus} />}
+          {tab === 'network' && <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]"><div><Network net={c.view.network} /><p className="mt-1 text-xs text-[#607590]">Red line: the alert payment. Click an account to open it, a line to see its evidence.</p></div>
+            <Box title="Payments shown"><ul className="max-h-[360px] space-y-1.5 overflow-auto text-xs">{c.view.network.edges.map((e, i) => <li key={i} className={`rounded-md px-2 py-1 ${focus === e.evidence_id ? 'bg-[#eaf3ff]' : ''}`}><Acct id={e.from} /> → <Acct id={e.to} /><br /><span className="text-[#607590]">{e.amount != null ? Number(e.amount).toLocaleString() : ''} {e.currency} · {String(e.time ?? '').replace('T', ' ').slice(5, 16)}</span> <Chip id={e.evidence_id} /></li>)}</ul></Box></div>}
+
+          {tab === 'ask' && <Ask caseId={c.case_id} initial={c.chat} enabled={status.chat_enabled} draft={draft} setDraft={setDraft} />}
 
           {tab === 'report' && <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#607590]"><span className="font-bold text-[#10233d]">{live ? 'Llama dropout, run just now' : c.reports[c.primary]?.label}</span>
               {report.verification && <span className="rounded bg-[#f5f9fd] px-1.5 py-0.5">citations {report.verification.citations_valid}/{report.verification.citations_valid + report.verification.citations_invalid} valid</span>}
               <button onClick={() => void runLive()} disabled={!status.llm_enabled || Boolean(busy)} className="ml-auto rounded-lg border border-[#c9d9ea] px-2 py-1 font-bold text-[#0877ff] disabled:opacity-40">{busy === 'llm' ? 'Investigating…' : 'Re-run Llama live'}</button></div>
-            <Box title="Recommended actions (model)"><ul className="list-disc pl-4 text-sm text-[#304a6b]">{report.recommended_actions.map((a) => <li key={a}>{a}</li>)}</ul></Box>
+            <Box title={`Model's assessment: ${VERDICT[verdict ?? '']?.text ?? verdict} · pattern guess ${report.assessment.pattern.replace(/_/g, ' ').toLowerCase()} (right about half the time) · risk ${report.assessment.risk_level.toLowerCase()}`}>
+              <ul className="list-disc pl-4 text-sm text-[#304a6b]">{report.recommended_actions.map((a) => <li key={a}>{a}</li>)}</ul></Box>
             <Box title={`Why the detector flagged it · score ${Number(c.case.detector.score).toFixed(3)} (SHAP)`}><ul className="grid gap-1 md:grid-cols-2">{report.why_flagged.detector_explanation.map((w) => <li key={w.feature} className="flex justify-between gap-3 rounded-md bg-[#f8fbff] px-2 py-1 text-xs"><span>{w.plain}</span><span className="font-mono">{w.shap >= 0 ? '+' : ''}{w.shap.toFixed(2)}</span></li>)}</ul></Box>
             <Box title="Other investigators on this case"><ul className="space-y-1 text-xs">{Object.entries(c.reports).map(([k, e]) => <li key={k} className="flex items-center gap-2"><Verdict v={e.report.verification?.final_verdict ?? e.report.assessment.verdict} small />{e.label}</li>)}</ul></Box>
           </div>}
@@ -263,6 +332,7 @@ export default function CaseWorkflowPage() {
           {evidence && <div className="mt-4 rounded-xl border border-[#c9d9ea] bg-[#f8fbff] p-3"><div className="flex items-center justify-between"><p className="text-xs font-bold text-[#10233d]">{evidence.id} · {evidence.kind.replace(/_/g, ' ')} · as of {evidence.as_of.replace('T', ' ')}</p><button onClick={() => setFocus('')} className="text-xs text-[#607590]">Close</button></div><pre className="mt-2 max-h-56 overflow-auto text-[11px] leading-4 text-[#304a6b]">{JSON.stringify(evidence.data, null, 2)}</pre></div>}
         </div>
       </div>}</section>
+      </Ctx.Provider>
     </div>}
   </PageShell>;
 }

@@ -584,6 +584,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._send({"items": service.queue(query.get("source", ["dev"])[0])})
                 elif parsed.path == "/api/v3/case":
                     self._send(service.case_detail(query["id"][0]))
+                elif parsed.path == "/api/v3/account":
+                    self._send(service.account(query["case"][0], query["id"][0]))
                 elif parsed.path == "/api/v3/lookup":  # replay alert -> v3 case id
                     alert = {k: query.get(k, [""])[0] for k in ("Timestamp", "src_acct", "dst_acct")}
                     alert["Amount Paid"] = float(query.get("amount", ["0"])[0])
@@ -607,13 +609,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "not_found"}, 404)
 
     def do_POST(self):  # noqa: N802
-        if self.path in ("/api/v3/investigate", "/api/v3/ask", "/api/v3/decision"):
+        if self.path in ("/api/v3/investigate", "/api/v3/ask", "/api/v3/decision", "/api/v3/chat/clear"):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length) or "{}")
                 service = _v3_service()
                 if self.path == "/api/v3/ask":
                     self._send(service.ask(payload["case_id"], payload["question"], payload.get("history")))
+                elif self.path == "/api/v3/chat/clear":
+                    self._send(service.clear_chat(payload["case_id"]))
                 elif self.path == "/api/v3/decision":
                     self._send(service.decide(payload["case_id"], payload["action"], payload.get("note", "")))
                 else:
