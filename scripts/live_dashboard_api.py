@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -225,6 +226,55 @@ def _alerts_with_case_ids(limit: int, rotate: bool = False) -> list[dict]:
             item["source"] = "live replay alert"
         enriched.append(item)
     return enriched
+
+
+STREAM_LEAD = 20  # ordinary payments shown before each alert; in the full replay it is about 1 alert in 3,000
+_stream: list[dict] = []
+
+
+def _stream_page(pos: int, limit: int) -> dict:
+    """Overview stream: real scored replay payments in time order, with the quiet stretches between alerts shortened.
+    Stateless: the browser keeps its own position, so several tabs never speed each other up. No labels are sent."""
+    global _stream
+    if not _stream:
+        with _lock:
+            _load_replay_rows()
+        picked, start = [], 0
+        for i, row in enumerate(_rows):
+            if row["investigatable"]:
+                picked += [x for x in range(start, i)][-STREAM_LEAD:] + [i]
+                start = i + 1
+        by_index = {id(_rows[i]): item for i, item in zip((i for i in picked if _rows[i]["investigatable"]), _alerts_with_case_ids(500))}
+        out = []
+        for i in picked:
+            item = {k: v for k, v in by_index.get(id(_rows[i]), _rows[i]).items() if k != LABEL}
+            if item["investigatable"]:
+                try:
+                    service = _v3_service()
+                    live_id = "live_" + str(item["case_id"])
+                    if live_id in service.live_set():
+                        item["case_id"] = live_id
+                    item["red_checks"] = service.red_checks(live_id)
+                except Exception as exc:  # the stream still works without the case files
+                    print(f"stream case link unavailable: {exc}", file=sys.stderr)
+            out.append(item)
+        _stream = out
+    pos, limit = max(0, pos), max(1, min(limit, 50))
+    return {"items": _stream[pos:pos + limit], "next": min(pos + limit, len(_stream)), "length": len(_stream),
+            "alerts_total": sum(1 for x in _stream if x["investigatable"]), "payments_total": len(_rows)}
+
+
+REPLAY_FIRST_ROW = 27_107_563  # dataset row of replay row 0; matches the known case IDs of all 68 replay alerts
+
+
+def _other_types(count: int = 80) -> list[dict]:
+    """A fixed random sample of real replay payments XGBoost did not flag, so every payment type appears about as often as it
+    does in the data. Nothing is altered; labels are not sent. The ID is the payment's real dataset row, as in the case IDs."""
+    with _lock:
+        _load_replay_rows()
+    pool = [(i, r) for i, r in enumerate(_rows) if not r["investigatable"]]
+    return [{**{k: v for k, v in r.items() if k != LABEL}, "case_id": f"live_test_T{REPLAY_FIRST_ROW + i}"}
+            for i, r in random.Random(298).sample(pool, min(count, len(pool)))]
 
 
 def _load_history() -> None:
@@ -607,6 +657,16 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 limit = int(parse_qs(parsed.query).get("limit", ["8"])[0])
                 self._send({"items": _next_predictions(limit)})
+            except Exception as exc:
+                self._send({"error": str(exc)}, 500)
+            return
+        if parsed.path == "/api/live/other-types":
+            self._send({"items": _other_types()})
+            return
+        if parsed.path == "/api/live/stream":
+            try:
+                query = parse_qs(parsed.query)
+                self._send(_stream_page(int(query.get("pos", ["0"])[0]), int(query.get("limit", ["4"])[0])))
             except Exception as exc:
                 self._send({"error": str(exc)}, 500)
             return

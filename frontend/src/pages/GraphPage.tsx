@@ -1,33 +1,93 @@
 import { useEffect, useMemo, useState } from 'react';
 import dashboardData from '../data/dashboard.json';
+import CaseNetwork from '../components/CaseNetwork';
 import PageShell, { Panel, Stat } from '../components/PageShell';
-import { go, loadAccount, loadTransaction } from '../state';
+import { go, loadAccount, loadTransaction, type SelectedTransaction } from '../state';
 import { getLiveGraph } from '../data/live';
+import { getV3Account, getV3Queue, getV3WorkCase, type V3Account, type V3Net, type V3WorkCase } from '../data/v3';
 
-type Edge = Record<string, any> & { src_acct: string; dst_acct: string };
+type Payment = { from: string; to: string; amount: number | null; currency: string; format: string; time: string };
+const CASE_RE = /^(live_|val_|test_)/;
+const when = (t: string) => String(t ?? '').replace('T', ' ').slice(0, 16);
+const money = (p: Payment) => p.amount == null ? '—' : `${Number(p.amount).toLocaleString()} ${p.currency}`.trim();
+
+// the selected account in the middle, who paid it on the left, whom it paid on the right, both ways below
+function accountNet(id: string, payments: Payment[]): V3Net {
+  const inn = new Set(payments.filter((p) => p.to === id && p.from !== id).map((p) => p.from)), out = new Set(payments.filter((p) => p.from === id && p.to !== id).map((p) => p.to));
+  const both = [...inn].filter((x) => out.has(x)).slice(0, 4);
+  const left = [...inn].filter((x) => !out.has(x)).slice(0, 6), right = [...out].filter((x) => !inn.has(x)).slice(0, 6);
+  const shown = new Set([...both, ...left, ...right]), seen = new Set<string>();
+  return {
+    nodes: [{ id, role: 'account' }, ...left.map((x) => ({ id: x, role: 'paid_it' })), ...right.map((x) => ({ id: x, role: 'it_paid' })), ...both.map((x) => ({ id: x, role: 'both' }))],
+    edges: payments.filter((p) => { const k = `${p.from}>${p.to}`; if (!shown.has(p.from === id ? p.to : p.from) || seen.has(k)) return false; seen.add(k); return true; })
+      .map((p) => ({ from: p.from, to: p.to, amount: p.amount ?? 0, currency: p.currency, time: p.time, evidence_id: `${p.from}>${p.to}` })),
+  };
+}
 
 export default function GraphPage() {
-  const initial = loadAccount() || String(dashboardData.accounts[0]?.account_id || '');
-  const [query, setQuery] = useState(initial);
-  const [selectedId, setSelectedId] = useState(initial);
-  const [edges, setEdges] = useState<Edge[]>([]);
-  const [liveAccount, setLiveAccount] = useState<Record<string, any> | null>(null);
-  const [live, setLive] = useState(false);
-  const [source, setSource] = useState('');
+  const tx = useMemo(() => loadTransaction(), []);
+  const [c, setC] = useState<V3WorkCase | null>(null);
+  const [query, setQuery] = useState('');
+  const [account, setAccount] = useState('');
+  const [profile, setProfile] = useState<V3Account | null>(null);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [focus, setFocus] = useState('');
+  const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  const selectedTx = loadTransaction();
-  // Point in time: neighborhoods stop at the selected transaction's timestamp.
-  const asOf = selectedTx?.Timestamp ? String(selectedTx.Timestamp) : undefined;
-  const fallback = dashboardData.accounts.find((account) => account.account_id === selectedId);
-  const fallbackEdges = dashboardData.graphEdges.filter((edge) => String(edge.src_acct) === selectedId || String(edge.dst_acct) === selectedId) as Edge[];
-  const load = async (id = query) => {
+
+  const openAccount = async (id: string, from: V3WorkCase | null = c) => {
     if (!id) return;
-    setSelectedId(id); setError('');
-    try { const payload = await getLiveGraph(id, asOf); setEdges((payload.edges || []) as Edge[]); setLiveAccount(payload.account || null); setSource(payload.source || ''); setLive(true); } catch { setEdges(fallbackEdges); setLiveAccount(null); setLive(false); setError('Live API unavailable; showing the cached graph sample.'); }
+    setAccount(id); setError('');
+    try {
+      if (from) { // the full history strictly before this alert
+        const a = await getV3Account(from.case_id, id);
+        setProfile(a); setNote(a.note ?? '');
+        setPayments((a.recent ?? []).map((t) => ({ from: t.direction === 'sent' ? id : t.counterparty, to: t.direction === 'sent' ? t.counterparty : id, amount: t.amount, currency: t.currency, format: t.format, time: t.time })));
+        return;
+      }
+      const g = await getLiveGraph(id, tx?.Timestamp ? String(tx.Timestamp) : undefined);
+      setProfile(null); setNote(g.source ? `Source: ${g.source}` : '');
+      setPayments(((g.edges || []) as unknown as Record<string, unknown>[]).map((e) => ({ from: String(e.src_acct), to: String(e.dst_acct), amount: e.amount == null ? null : Number(e.amount), currency: String(e.currency ?? ''), format: String(e.payment_format ?? ''), time: String(e.timestamp ?? '') })).sort((x, y) => y.time.localeCompare(x.time)));
+    } catch (e) { setProfile(null); setPayments([]); setError(`Could not load ${id}. ${e instanceof Error ? e.message : String(e)}`); }
   };
-  useEffect(() => { void load(initial); }, []);
-  const displayEdges = live ? edges : fallbackEdges;
-  const selected = { ...(fallback ?? {}), ...(liveAccount ?? {}), account_id: selectedId, total_degree: liveAccount?.total_degree ?? fallback?.total_degree ?? displayEdges.length, degree_centrality: liveAccount?.degree_centrality ?? fallback?.degree_centrality ?? 0, out_degree: liveAccount?.out_degree ?? fallback?.out_degree ?? displayEdges.filter((edge) => edge.src_acct === selectedId).length, in_degree: liveAccount?.in_degree ?? fallback?.in_degree ?? displayEdges.filter((edge) => edge.dst_acct === selectedId).length, community_id: liveAccount?.community_id ?? fallback?.community_id ?? 'Unavailable', community_size: liveAccount?.community_size ?? fallback?.community_size ?? 0, community_fraud_rate: liveAccount?.community_fraud_rate ?? fallback?.community_fraud_rate ?? 0 };
-  const nodes = useMemo(() => [...new Set(displayEdges.flatMap((edge) => [edge.src_acct, edge.dst_acct]).filter((id) => id !== selectedId))].slice(0, 40), [displayEdges, selectedId]);
-  return <PageShell title="Account & Network Analysis" subtitle="Point-in-time neighborhoods: only transactions at or before the selected alert, from Sep 1 onwards."><div className="flex flex-wrap gap-2"><input value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 min-w-[280px] flex-1 rounded-xl border border-[#c9d9ea] bg-white px-4 text-sm" placeholder="Enter account ID" /><button onClick={() => void load()} className="rounded-xl bg-[#0877ff] px-5 text-sm font-bold text-white">Load account</button></div>{error && <div className="mt-3 rounded-xl border border-[#fed7aa] bg-[#fff7e3] p-3 text-sm text-[#b45309]">{error}</div>}<div className="mt-4 flex flex-wrap gap-2 text-xs"><span className={`rounded-full px-3 py-1 font-bold ${live ? 'bg-[#e9fbf4] text-[#059669]' : 'bg-[#fff7e3] text-[#b45309]'}`}>{live ? `Live API · ${source}` : 'Cached artifact'}</span>{live && asOf && <span className="rounded-full bg-[#f3e8ff] px-3 py-1 text-[#7c3aed]">As of {asOf.replace('T', ' ')}</span>}{live && liveAccount?.history_complete === false && <span className="rounded-full bg-[#fff7e3] px-3 py-1 text-[#b45309]">Partial history (most recent transactions only)</span>}{selectedTx && <span className="rounded-full bg-[#eaf3ff] px-3 py-1 text-[#0877ff]">Selected transaction context retained</span>}</div><div className="mt-4 grid gap-4 xl:grid-cols-[1.5fr_1fr]"><Panel title={`Network view · ${selectedId}`}><div className="relative min-h-[500px] overflow-hidden rounded-xl bg-[#f8fbff]" style={{ backgroundImage: 'radial-gradient(#b9d3ef 1px, transparent 1px)', backgroundSize: '22px 22px' }}><svg className="absolute inset-0 h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{nodes.map((id, index) => { const angle = (index / Math.max(nodes.length, 1)) * Math.PI * 2; return <line key={id} x1="50" y1="50" x2={50 + Math.cos(angle) * 40} y2={50 + Math.sin(angle) * 40} stroke="#87b8ef" strokeWidth="0.3" />; })}</svg><button onClick={() => void load(selectedId)} className="absolute left-1/2 top-1/2 grid size-28 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-8 border-white bg-[#0877ff] text-center text-xs font-bold text-white shadow-xl">{selectedId}<small className="block font-normal">selected</small></button>{nodes.map((id, index) => { const angle = (index / Math.max(nodes.length, 1)) * Math.PI * 2; return <button key={id} onClick={() => { setQuery(id); void load(id); }} className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#7c3aed] px-2 py-1 text-[9px] text-white shadow" style={{ left: `${50 + Math.cos(angle) * 40}%`, top: `${50 + Math.sin(angle) * 40}%` }}>{id}</button>; })}</div><p className="mt-3 text-xs text-[#607590]">{displayEdges.length} retrieved edges · clicking a node loads its neighborhood.</p></Panel><Panel title={`Account details · ${selected.account_id}`}><div className="grid gap-3 sm:grid-cols-2"><Stat label="Total degree" value={Number(selected.total_degree).toLocaleString()} tone="blue" /><Stat label="Centrality" value={Number(selected.degree_centrality).toFixed(5)} tone="purple" /><Stat label="Out degree" value={Number(selected.out_degree).toLocaleString()} /><Stat label="In degree" value={Number(selected.in_degree).toLocaleString()} tone="green" /></div><dl className="mt-5 space-y-3 text-sm"><div className="flex justify-between"><dt className="text-[#607590]">Community ID</dt><dd className="font-bold">{selected.community_id}</dd></div><div className="flex justify-between"><dt className="text-[#607590]">Community size</dt><dd className="font-bold">{Number(selected.community_size).toLocaleString()}</dd></div></dl><div className="mt-5 flex flex-wrap gap-2"><button onClick={() => go('transactions', selectedTx, selectedId)} className="rounded-xl border border-[#c9d9ea] px-3 py-2 text-xs font-bold text-[#0877ff]">View transactions</button><button onClick={() => go('llm', selectedTx, selectedId, `account-${selectedId}`)} className="rounded-xl bg-[#0877ff] px-3 py-2 text-xs font-bold text-white">Investigate account</button></div></Panel></div><Panel title="Retrieved transaction edges" className="mt-4"><div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-[#f4f8fc] text-[#607590]"><tr><th className="px-3 py-2">From</th><th className="px-3 py-2">To</th><th className="px-3 py-2">Amount</th><th className="px-3 py-2">Format</th><th className="px-3 py-2">Timestamp</th></tr></thead><tbody>{displayEdges.slice(0, 25).map((edge, index) => <tr key={`${edge.src_acct}-${edge.dst_acct}-${index}`} className="border-b border-[#dce7f2]"><td className="px-3 py-2 font-mono">{edge.src_acct}</td><td className="px-3 py-2 font-mono">{edge.dst_acct}</td><td className="px-3 py-2">{edge.amount == null ? '—' : Number(edge.amount).toLocaleString()}</td><td className="px-3 py-2">{edge.payment_format || '—'}</td><td className="px-3 py-2">{edge.timestamp || '—'}</td></tr>)}</tbody></table></div></Panel></PageShell>;
+  const openCase = async (id: string, wanted = '') => {
+    setError('');
+    try {
+      const next = await getV3WorkCase(id.startsWith('test_') ? `live_${id}` : id);
+      setC(next); setFocus('');
+      await openAccount(wanted || String(next.case.alert.from_account), next);
+    } catch (e) { setError(`Could not open case ${id}. ${e instanceof Error ? e.message : String(e)}`); }
+  };
+  useEffect(() => {
+    const id = String(tx?.case_id ?? ''), acc = loadAccount();
+    if (CASE_RE.test(id) && tx?.investigatable !== false) void openCase(id, acc); // payments that were not flagged have an ID but no case
+    else if (tx) void openAccount(acc || String(tx.src_acct ?? ''), null);
+    else getV3Queue('live').then((q) => q.items[0] ? openCase(q.items[0].case_id) : openAccount(String(dashboardData.accounts[0]?.account_id || ''), null)).catch(() => openAccount(String(dashboardData.accounts[0]?.account_id || ''), null));
+  }, []);
+  const search = () => { const q = query.trim(); if (CASE_RE.test(q)) void openCase(q); else void openAccount(q.toUpperCase()); };
+
+  const net = useMemo(() => accountNet(account, payments), [account, payments]);
+  const a = c?.case.alert;
+  const role = c?.view.accounts.find((x) => x.account === account)?.role_text;
+  const sent = payments.filter((p) => p.from === account), got = payments.filter((p) => p.to === account);
+  return <PageShell title="Account & Network Analysis" subtitle="Who paid whom around an alert. Nothing after the selected payment is shown.">
+    <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); search(); }}><input value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 min-w-[280px] flex-1 rounded-xl border border-[#c9d9ea] bg-white px-4 text-sm" placeholder="Enter a case ID or account ID" /><button className="rounded-xl bg-[#0877ff] px-5 text-sm font-bold text-white">Load</button></form>
+    {error && <div className="mt-3 rounded-xl border border-[#fed7aa] bg-[#fff7e3] p-3 text-sm text-[#b45309]">{error}</div>}
+    {c && a && <Panel title={`Case network · ${a.from_account} → ${a.to_account}`} className="mt-4">
+      <div className="-mt-2 mb-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#607590]"><span><span className="font-mono font-bold text-[#10233d]">{c.case_id}</span> · {Number(a.amount_paid).toLocaleString()} {String(a.payment_currency)} · {String(a.payment_format)} · {when(String(a.time))}</span>
+        <button onClick={() => go('cases', tx, account, c.case_id)} className="rounded-xl bg-[#0877ff] px-3 py-2 text-xs font-bold text-white">Open case</button></div>
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_300px]"><div><CaseNetwork net={c.view.network} focus={focus} onFocus={setFocus} onAccount={(id) => void openAccount(id)} /><p className="mt-1 text-xs text-[#607590]">Red line: the alert payment. Click an account to see its own network below, or a line to highlight its evidence.</p></div>
+        <ul className="max-h-[420px] space-y-1.5 overflow-auto text-xs">{c.view.network.edges.map((e, i) => <li key={i} className={`rounded-md border border-[#eef3f9] px-2 py-1 ${focus === e.evidence_id ? 'bg-[#eaf3ff]' : ''}`}><span className="font-mono font-semibold">{e.from} → {e.to}</span><br /><span className="text-[#607590]">{e.amount != null ? Number(e.amount).toLocaleString() : ''} {e.currency} · {when(e.time)}</span></li>)}</ul></div>
+    </Panel>}
+    <div className="mt-4 grid gap-4 xl:grid-cols-[1.5fr_1fr]">
+      <Panel title={`Account network · ${account || '…'}`}>{payments.length ? <CaseNetwork net={net} focus={focus} onFocus={setFocus} onAccount={(id) => void openAccount(id)} /> : <p className="text-sm text-[#607590]">{account ? 'No payments to draw for this account.' : 'Loading…'}</p>}
+        <p className="mt-1 text-xs text-[#607590]">Left: paid this account. Right: paid by it. Below: both ways. From its latest {payments.length} payments, up to 16 accounts.</p></Panel>
+      <Panel title={`Account details · ${account || '…'}`}>{role && <p className="-mt-2 mb-3 text-sm text-[#607590]">{role}</p>}
+        <div className="grid gap-3 sm:grid-cols-2"><Stat label="Payments sent" value={Number(profile?.sent?.total ?? sent.length).toLocaleString()} tone="red" /><Stat label="Payments received" value={Number(profile?.received?.total ?? got.length).toLocaleString()} tone="green" />
+          <Stat label="Accounts it paid" value={Number(profile?.sent ? profile.sent.counterparties ?? 0 : new Set(sent.map((p) => p.to)).size).toLocaleString()} /><Stat label="Accounts that paid it" value={Number(profile?.received ? profile.received.counterparties ?? 0 : new Set(got.map((p) => p.from)).size).toLocaleString()} tone="purple" /></div>
+        {note && <p className="mt-3 text-[11px] text-[#9eb2c9]">{note}</p>}
+        <div className="mt-4"><button onClick={() => go('transactions', tx as SelectedTransaction | null, account)} className="rounded-xl border border-[#c9d9ea] px-3 py-2 text-xs font-bold text-[#0877ff]">View transactions</button></div></Panel>
+    </div>
+    <Panel title={`Latest payments of ${account || '…'}`} className="mt-4"><div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-xs"><thead className="bg-[#f4f8fc] text-[#607590]"><tr>{['From', 'To', 'Amount', 'Format', 'Time'].map((h) => <th key={h} className="px-3 py-2">{h}</th>)}</tr></thead><tbody>{payments.slice(0, 25).map((p, i) => <tr key={i} className="border-b border-[#dce7f2]"><td className="px-3 py-2 font-mono">{p.from}</td><td className="px-3 py-2 font-mono">{p.to}</td><td className="px-3 py-2">{money(p)}</td><td className="px-3 py-2">{p.format || '—'}</td><td className="px-3 py-2">{when(p.time) || '—'}</td></tr>)}</tbody></table></div></Panel>
+  </PageShell>;
 }

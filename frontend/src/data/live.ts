@@ -13,6 +13,8 @@ export type LivePrediction = {
   investigatable?: boolean;
   review_threshold?: number;
   'Is Laundering'?: number;
+  'Payment Currency'?: string;
+  red_checks?: number | null;
 };
 
 export type LiveReportRow = {
@@ -64,6 +66,12 @@ export function getLivePredictions(limit = 8) {
 
 export function getLiveAlerts(limit = 100, stream = false) {
   return request<{ items: LivePrediction[]; review_threshold: number; stream?: boolean }>(`/api/live/alerts?limit=${limit}${stream ? '&stream=1' : ''}`);
+}
+
+export const getOtherTypes = () => request<{ items: LivePrediction[] }>('/api/live/other-types');
+
+export function getStream(pos: number, limit = 4) {
+  return request<{ items: LivePrediction[]; next: number; length: number; alerts_total: number; payments_total: number }>(`/api/live/stream?pos=${pos}&limit=${limit}`);
 }
 
 // asOf limits the neighborhood to transactions at or before the alert, so nothing later is shown.

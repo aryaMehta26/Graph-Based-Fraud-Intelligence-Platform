@@ -8,7 +8,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export type V3Source = 'dev' | 'replay';
+export type V3Source = 'dev' | 'replay' | 'live';
 export type V3Verdict = 'SUPPORTED' | 'NOT_SUPPORTED' | 'INSUFFICIENT_EVIDENCE';
 
 export type V3CaseRow = {
@@ -27,7 +27,8 @@ export type V3Report = {
   verification?: { final_verdict: V3Verdict; flags: string[]; citations_valid: number; citations_invalid: number; structural_check?: string };
   provenance?: Record<string, unknown>;
 };
-export type V3ReportEntry = { label: string; report: V3Report; attempts: Record<string, unknown>[] | null; latency_s: number | null };
+export type V3StandsOut = { error?: string; points?: V3Check[]; problems?: string[]; checks_read?: number; latency_s?: number };
+export type V3ReportEntry = { label: string; report: V3Report; attempts: Record<string, unknown>[] | null; latency_s: number | null; stands_out?: V3StandsOut | null };
 export type V3Evidence = { id: string; kind: string; as_of: string; data: Record<string, unknown> };
 export type V3CaseDetail = {
   case_id: string; source: V3Source;
@@ -47,7 +48,7 @@ export const runV3 = (caseId: string, investigator: 'rules' | 'llm') => request<
   '/api/v3/investigate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ case_id: caseId, investigator }) });
 
 // ---- case workflow (queue -> workspace -> decision -> outcomes)
-export type V3QueueRow = V3CaseRow & { verdict: V3Verdict; risk: string; pattern: string | null; verdict_by: string; decision: string | null };
+export type V3QueueRow = V3CaseRow & { verdict: V3Verdict; risk: string; pattern: string | null; verdict_by: string; decision: string | null; unusual?: number };
 export type V3Check = { check: string; now: string; usual: string; status: 'unusual' | 'normal' | 'info'; evidence_id: string; severity: number };
 export type V3Net = { nodes: { id: string; role: string }[]; edges: { from: string; to: string; amount: number; currency: string; time: string; evidence_id: string }[] };
 export type V3View = {
@@ -57,7 +58,7 @@ export type V3View = {
 };
 export type V3Decision = { action: 'escalate' | 'request_kyc' | 'monitor' | 'close'; note: string; at: string };
 export type V3WorkCase = V3CaseDetail & { primary: string; view: V3View; decision: V3Decision | null; chat: V3Turn[] };
-export type V3Answer = { answer: string; checks: { cited: string[]; invalid_citations: string[]; uncited: boolean; unknown_accounts: string[]; ungrounded_numbers: string[] }; latency_s: number; mode?: 'modal' | 'local' | 'local-fallback'; fallback_reason?: string };
+export type V3Answer = { answer: string; checks: { cited: string[]; invalid_citations: string[]; uncited: boolean; unknown_accounts: string[]; ungrounded_numbers: string[] }; latency_s: number; mode?: 'modal' | 'local' | 'local-fallback'; fallback_reason?: string; by_code?: boolean; replaced?: number; free_question?: boolean; calls?: { id: string; model: string; at: string; seconds: number; prompt_tokens: number; output_tokens: number }[] };
 export type V3Turn = { role: 'user' | 'assistant'; content: string; at?: string; meta?: V3Answer };
 
 const post = <T,>(path: string, body: unknown) => request<T>(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

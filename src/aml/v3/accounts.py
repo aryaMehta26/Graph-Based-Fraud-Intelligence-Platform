@@ -55,6 +55,17 @@ class AccountStore:
                 "largest": [{"from": src, "amount": round(float(amount), 2), "time": ts.isoformat()}
                             for ts, src, _, amount, _, _ in big[_TX].itertuples(index=False, name=None)]}
 
+    def between(self, a: str, b: str, as_of: str) -> list[dict[str, Any]]:
+        """Every payment between two accounts strictly before the alert, newest first."""
+        self._load()
+        rows = self._idx.get(a)
+        if rows is None:
+            return []
+        t = self._df.iloc[rows]
+        t = t[(t["Timestamp"] < pd.Timestamp(as_of)) & (((t["src_acct"] == a) & (t["dst_acct"] == b)) | ((t["src_acct"] == b) & (t["dst_acct"] == a)))]
+        return [{"time": ts.isoformat(), "from": src, "to": dst, "amount": round(float(amount), 2), "currency": cur, "format": fmt}
+                for ts, src, dst, amount, cur, fmt in t.sort_values("Timestamp", ascending=False)[_TX].itertuples(index=False, name=None)]
+
     def profile(self, account: str, as_of: str, case_accounts: Optional[dict[str, str]] = None, recent: int = 40) -> dict[str, Any]:
         self._load()
         cut = pd.Timestamp(as_of)
@@ -93,3 +104,63 @@ class AccountStore:
                 "transactions_before_alert": int(len(t)), "sent": side(sent, "dst_acct"), "received": side(got, "src_acct"),
                 "recent": tx, "linked_case_accounts": links,
                 "note": "Transactions strictly before the alert time, from Sep 1 (start of the data). No labels."}
+
+
+def evidence_profile(case: Any, account: str, case_accounts: Optional[dict[str, str]] = None, recent: int = 40) -> dict[str, Any]:
+    """The same shape as AccountStore.profile, from the payments listed in the case evidence only. Used when the full
+    history file does not hold the account. Totals are shown only for the sender and receiver, whose evidence carries them."""
+    txs: dict[str, tuple] = {}
+    totals: dict[str, Any] = {}
+
+    def walk(x: Any, owner: str) -> None:
+        if isinstance(x, list):
+            for v in x:
+                walk(v, owner)
+        elif isinstance(x, dict):
+            if x.get("time") and x.get("amount") is not None:
+                src, dst = x.get("from"), x.get("to")
+                if x.get("counterparty"):
+                    src, dst = (owner, x["counterparty"]) if x.get("direction") == "sent" else (x["counterparty"], owner)
+                if src and dst and account in (src, dst) and str(x["time"]) < case.as_of:
+                    key = str(x.get("tx_id") or (x["time"], src, dst, x["amount"]))
+                    txs.setdefault(key, (str(x["time"]), str(src), str(dst), float(x["amount"]), x.get("currency"), x.get("format")))
+            for v in x.values():
+                walk(v, owner)
+
+    for e in case.evidence:
+        data = e.data or {}
+        if e.id in ("ev_sender_history", "ev_receiver_history") and data.get("account") == account:
+            totals = data
+        walk(data, str(data.get("account", "")))
+    rows = sorted(txs.values(), reverse=True)
+    if not rows and not totals:
+        return {"account": account, "found": False}
+
+    def side(sent: bool) -> dict[str, Any]:
+        mine = [r for r in rows if (r[1] if sent else r[2]) == account]
+        t = totals.get("sent" if sent else "received")
+        if t is not None:
+            cur = max(t.get("currencies") or {"": 0}, key=(t.get("currencies") or {"": 0}).get)
+            return {"total": t.get("total", 0), "last_7d": t.get("last_7d", 0), "last_24h": t.get("last_24h", 0),
+                    "counterparties": t.get("distinct_recipients" if sent else "distinct_senders", 0), "main_currency": cur,
+                    "formats": t.get("formats") or {}, "last_time": t.get("last_time")}
+        if not mine:
+            return {"total": 0}
+        formats: dict[str, int] = {}
+        for r in mine:
+            formats[str(r[5])] = formats.get(str(r[5]), 0) + 1
+        return {"total": len(mine), "counterparties": len({r[2] if sent else r[1] for r in mine}), "main_currency": mine[0][4],
+                "formats": formats, "last_time": mine[0][0]}
+
+    ca, tx = case_accounts or {}, []
+    for time, src, dst, amount, cur, fmt in rows[:recent]:
+        cp = dst if src == account else src
+        tx.append({"time": time, "direction": "sent" if src == account else "received", "counterparty": cp,
+                   "amount": round(amount, 2), "currency": cur, "format": fmt, "in_case": ca.get(cp)})
+    sent, got = side(True), side(False)
+    return {"account": account, "found": True, "partial": True, "as_of": case.as_of, "first_seen": totals.get("first_seen"),
+            "transactions_before_alert": sent["total"] + got["total"] if totals else len(rows), "listed": len(rows), "totals_complete": bool(totals),
+            "sent": sent, "received": got, "recent": tx,
+            "linked_case_accounts": sorted({x["counterparty"] for x in tx if x["in_case"]}),
+            "note": ("Totals are from the case evidence. " if totals else "Only the payments this case's evidence lists; the account may have others. ")
+                    + "All are strictly before the alert time. No labels."}

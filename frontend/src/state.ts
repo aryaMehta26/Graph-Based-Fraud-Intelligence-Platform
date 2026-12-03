@@ -32,7 +32,7 @@ export function go(page: string, transaction?: SelectedTransaction | null, accou
   // Legacy pages remain addressable, while compatible alerts land in the shared
   // case workspace and older/unmatched artifacts keep their selected context.
   const target = page === 'llm' || page === 'v3' ? 'cases' : page;
-  const isV3Case = Boolean(caseId && /^(val_|test_)/.test(caseId));
+  const isV3Case = Boolean(caseId && /^(live_|val_|test_)/.test(caseId));
   if (target === 'cases' && caseId && !caseId.startsWith('account-') && isV3Case) {
     window.location.hash = `#/cases/${encodeURIComponent(caseId)}/overview`;
   } else if (target === 'cases' && page !== 'cases' && caseId && !caseId.startsWith('account-')) {

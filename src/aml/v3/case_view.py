@@ -162,8 +162,8 @@ def normal_vs_now(case: CaseV3, inflows: Optional[dict] = None) -> list[dict[str
     rh = ev.get("ev_receiver_history")
     if rh:
         rec = rh.get("received") or {}
-        rows.append(_row("Receiver's incoming activity", f"{_plural(rec.get('last_7d', 0), 'payment')} in 7 days from {_plural(rec.get('distinct_senders', 0), 'sender')}",
-                         f"{rec.get('total', 0)} since the data starts", UNUSUAL if rec.get("distinct_senders", 0) >= 10 else INFO,
+        rows.append(_row("Receiver's incoming activity", f"{_plural(rec.get('total', 0), 'payment')} from {_plural(rec.get('distinct_senders', 0), 'sender')} since the data starts",
+                         f"{_plural(rec.get('last_7d', 0), 'payment')} in the last 7 days", UNUSUAL if rec.get("distinct_senders", 0) >= 10 else INFO,
                          "ev_receiver_history", rec.get("distinct_senders", 0) / 10 if rec.get("distinct_senders", 0) >= 10 else 0))
     return rows
 

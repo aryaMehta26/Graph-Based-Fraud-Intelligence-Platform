@@ -69,12 +69,6 @@ function Sidebar({ current, onNavigate }: { current: Page; onNavigate: (page: Pa
         </div>
       </div>)}
     </nav>
-
-    <div className={`mt-5 min-w-[220px] rounded-xl border border-[#26425f] p-3 text-[11px] text-[#9eb2c9] ${revealText}`}>
-      <p className="font-bold uppercase tracking-[0.12em] text-[#6f8aa7]">Data source</p>
-      <p className="mt-1 font-semibold text-white">Existing pipeline artifacts</p>
-      <p className="mt-0.5">Refresh with the local launcher</p>
-    </div>
     </div>
   </aside>;
 }
