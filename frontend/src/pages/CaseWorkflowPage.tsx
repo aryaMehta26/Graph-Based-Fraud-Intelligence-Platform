@@ -187,7 +187,7 @@ function Ask({ caseId, initial, mode, draft, setDraft, suggested }: { caseId: st
       {turns.map((t, i) => t.role === 'user'
         ? <div key={i} className="ml-auto w-fit max-w-[80%] rounded-2xl rounded-br-sm bg-[#10233d] px-3 py-2 text-sm text-white">{t.content}</div>
         : <div key={i} className="max-w-[92%]"><div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold text-[#607590]"><span className="grid size-5 place-items-center rounded-full bg-[#eaf3ff] text-[9px] text-[#0877ff]">AI</span>Case assistant</div><div className="whitespace-pre-wrap rounded-2xl rounded-bl-sm border border-[#dce7f2] bg-[#f8fbff] px-3 py-2 text-sm leading-6 text-[#10233d]"><Rich text={t.content} /></div>
-          <p className="mt-1 pl-1 text-[10px] text-[#9eb2c9]">{t.at ? `${t.at.replace('T', ' ').slice(5, 16)} · ` : ''}{t.meta ? `${t.meta.latency_s.toFixed(1)} s · ` : ''}{warn(t.meta).length ? <span className="font-bold text-[#b45309]">check: {warn(t.meta).join(' · ')}</span> : 'citations and numbers verified'}</p></div>)}
+          <p className="mt-1 pl-1 text-[10px] text-[#9eb2c9]">{t.at ? `${t.at.replace('T', ' ').slice(5, 16)} · ` : ''}{t.meta?.mode ? (t.meta.mode === 'modal' ? 'Llama 3.1 8B · ' : <span className="font-bold text-[#b45309]">{t.meta.mode === 'local-fallback' ? 'model unreachable, local template' : 'local template, no model'} · </span>) : ''}{t.meta ? `${t.meta.latency_s.toFixed(1)} s · ` : ''}{warn(t.meta).length ? <span className="font-bold text-[#b45309]">check: {warn(t.meta).join(' · ')}</span> : 'citations and numbers verified'}</p></div>)}
       {busy && <p className="text-xs text-[#607590]">Reading the case… (a cold GPU may take a few minutes to wake)</p>}
       <div ref={end} />
     </div>
