@@ -31,6 +31,9 @@ SAVED_RUNS = {
     "llama-dropout": ("llama31-8b-v3-dropout_dev.jsonl", "Llama 3.1 8B v3, score dropout (best on dev)"),
     "llama-v3": ("llama31-8b-v3_dev.jsonl", "Llama 3.1 8B v3 (score always shown)"),
 }
+# final model's saved reports on the frozen test sample (500 cases); some replay alerts are in it
+TEST_RUN = ("final_modal/v3/reports/llama31-8b-v3-dropout_test.jsonl", "Llama 3.1 8B v3, score dropout (final model, saved test run)")
+LIVE_LABEL = "Llama 3.1 8B v3, score dropout (final model, run from the dashboard)"
 
 
 def _alert_key(time_: str, sender: str, receiver: str, amount: float) -> tuple:
@@ -55,6 +58,8 @@ class V3Service:
         self._chat = None
         self._rules = RulesInvestigator()
         self.decisions_path = self.artifacts / "decisions.json"
+        self.live_reports = self.artifacts / "live_reports"  # one JSON per case: final-model runs started from the dashboard
+        self._test_saved: Optional[dict[str, dict]] = None
         self.case_files = self.artifacts / "case_files"  # one JSON per case: questions and answers (audit trail)
         from .accounts import AccountStore
         self.accounts = AccountStore(self.artifacts / "case_accounts.parquet")
@@ -134,19 +139,49 @@ class V3Service:
             out.append(row)
         return out
 
-    def case_detail(self, case_id: str) -> dict[str, Any]:
-        case, source = self._case(case_id)
-        rules, _ = self._rules.investigate(case)
-        reports = {"rules": {"label": "Rules (variant A)", "report": rules.to_dict(), "attempts": None, "latency_s": 0.0}}
+    def _test_run(self) -> dict[str, dict]:
+        if self._test_saved is None:
+            path = self.artifacts / TEST_RUN[0]
+            self._test_saved = {(d := json.loads(line))["case_id"]: d for line in open(path)} if path.exists() else {}
+        return self._test_saved
+
+    def _live_report(self, case_id: str) -> Optional[dict]:
+        try:
+            return json.loads((self.live_reports / f"{case_id}.json").read_text())
+        except (FileNotFoundError, ValueError):
+            return None
+
+    def _model_reports(self, case_id: str, source: str) -> dict[str, dict]:
+        """Final-model reports for a case, best first: saved dev run, saved test run, then a run from the dashboard."""
+        out: dict[str, dict] = {}
         if source == "dev":
             for run, saved in self._saved.items():
                 if case_id in saved:
                     d = saved[case_id]
-                    reports[run] = {"label": SAVED_RUNS[run][1], "report": d["report"], "attempts": d["attempts"],
-                                    "latency_s": d.get("latency_s")}
-        main = reports.get("llama-dropout") or reports["rules"]
+                    out[run] = {"label": SAVED_RUNS[run][1], "report": d["report"], "attempts": d["attempts"], "latency_s": d.get("latency_s")}
+        elif case_id in self._test_run():
+            d = self._test_run()[case_id]
+            out["llama-dropout"] = {"label": TEST_RUN[1], "report": d["report"], "attempts": d["attempts"], "latency_s": d.get("latency_s")}
+        live = self._live_report(case_id)
+        if live:
+            out["llama-live"] = {"label": LIVE_LABEL, "report": live["report"], "attempts": live.get("attempts"),
+                                 "latency_s": live.get("latency_s"), "at": live.get("at")}
+        return out
+
+    @staticmethod
+    def _primary(reports: dict) -> str:
+        # the newest run of the final model wins, so "Run again" changes what the analyst sees
+        return next((k for k in ("llama-live", "llama-dropout") if k in reports), "rules")
+
+    def case_detail(self, case_id: str) -> dict[str, Any]:
+        case, source = self._case(case_id)
+        rules, _ = self._rules.investigate(case)
+        reports = {"rules": {"label": "Rules (variant A)", "report": rules.to_dict(), "attempts": None, "latency_s": 0.0}}
+        reports.update(self._model_reports(case_id, source))
+        primary = self._primary(reports)
+        main = reports[primary]
         detail = {"case_id": case_id, "source": source, "case": case.model_input(), "reports": reports,
-                  "primary": "llama-dropout" if "llama-dropout" in reports else "rules",
+                  "primary": primary,
                   "view": case_view(case, main["report"], self._inflows(case)), "decision": self.decisions().get(case_id),
                   "chat": self.case_file(case_id).get("chat", [])}
         if detail["chat"]:  # re-run the answer checks with the current checker
@@ -173,8 +208,13 @@ class V3Service:
             report, attempts = self._llm.investigate(case)
         else:
             raise ValueError(f"unknown investigator {investigator}")
-        return {"case_id": case_id, "investigator": investigator, "report": report.to_dict(), "attempts": attempts,
-                "latency_s": round(time.perf_counter() - t0, 2)}
+        out = {"case_id": case_id, "investigator": investigator, "report": report.to_dict(), "attempts": attempts,
+               "latency_s": round(time.perf_counter() - t0, 2)}
+        if investigator == "llm":  # keep it: the case's tabs, queue and questions use it from now on
+            self.live_reports.mkdir(parents=True, exist_ok=True)
+            out["at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            (self.live_reports / f"{case_id}.json").write_text(json.dumps(out, indent=1))
+        return out
 
 
     # ------------------------------------------------------------------ workflow
@@ -183,12 +223,14 @@ class V3Service:
         rows = self.list_cases(source)
         decisions = self.decisions()
         for r in rows:
-            saved = self._saved.get("llama-dropout", {}).get(r["case_id"]) if source == "dev" else None
+            models = self._model_reports(r["case_id"], source)
+            best = self._primary(models)
+            saved = models.get(best)
             rep = saved["report"] if saved else self._rules.investigate(self._case(r["case_id"])[0])[0].to_dict()
             r["verdict"] = rep["verification"]["final_verdict"] if rep.get("verification") else rep["assessment"]["verdict"]
             r["risk"] = rep["assessment"]["risk_level"]
             r["pattern"] = rep["assessment"]["pattern"] if r["verdict"] == "SUPPORTED" else None
-            r["verdict_by"] = "llama-dropout" if saved else "rules"
+            r["verdict_by"] = best
             r["decision"] = (decisions.get(r["case_id"]) or {}).get("action")
         if source == "replay":
             # The live Overview and Live replay queue are one demo stream. Keep

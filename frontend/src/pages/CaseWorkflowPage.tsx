@@ -343,7 +343,21 @@ export default function CaseWorkflowPage() {
     catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); }
   };
   const nextCase = () => { const next = queue.slice(rank + 1).find((r) => !r.decision) ?? queue.find((r) => !r.decision && r.case_id !== selected); if (next) { setSelected(next.case_id); setTab('overview'); } };
-  const runLive = async () => { if (!c) return; setBusy('llm'); try { setLive(await runV3(c.case_id, 'llm')); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(''); } };
+  // Run the final model on this case. The server saves the report, so every tab, the queue and Ask use it from now on.
+  const runLive = async () => {
+    if (!c) return; const id = c.case_id; setBusy('llm'); setError('');
+    try {
+      await runV3(id, 'llm');
+      const next = await getV3WorkCase(id);
+      setC(next);
+      const r = next.reports[next.primary]?.report;
+      const v = r?.verification?.final_verdict ?? r?.assessment.verdict;
+      if (r && v) setQueue((q) => q.map((x) => x.case_id === id ? { ...x, verdict: v as V3QueueRow['verdict'], risk: r.assessment.risk_level, pattern: v === 'SUPPORTED' ? r.assessment.pattern : null, verdict_by: next.primary } : x));
+    } catch (e) { setError(`The final model could not run: ${e instanceof Error ? e.message : String(e)}`); } finally { setBusy(''); }
+  };
+  const byModel = c ? c.primary !== 'rules' : false;
+  const runButton = (label: string) => <button onClick={() => void runLive()} disabled={!status.llm_enabled || Boolean(busy)} title={status.llm_enabled ? 'Runs Llama 3.1 8B (final adapter) on Modal; up to 3 min if the GPU is asleep' : 'Set V3_LLM_BACKEND and restart the API to enable'}
+    className="rounded-lg border border-[#0877ff] bg-white px-2.5 py-1 text-xs font-bold text-[#0877ff] hover:bg-[#eaf3ff] disabled:border-[#c9d9ea] disabled:text-[#9eb2c9]">{busy === 'llm' ? 'Running final model… (up to 3 min if the GPU is asleep)' : label}</button>;
 
   return <PageShell title="Case workflow" subtitle="Pick an alert, review it, decide. Every finding links to its evidence; use the live-style demo to watch the labelled cases arrive."
     action={<div className="flex flex-wrap items-center justify-end gap-2">
@@ -390,6 +404,8 @@ export default function CaseWorkflowPage() {
               <h2 className="mt-0.5 text-xl font-extrabold"><Acct id={sender} /> <span className="text-[#9eb2c9]">→</span> <Acct id={String(c.case.alert.to_account)} /></h2>
               <p className="mt-0.5 text-sm text-[#304a6b]">{Number(c.case.alert.amount_paid).toLocaleString()} {String(c.case.alert.payment_currency)} · {String(c.case.alert.payment_format)} · {String(c.case.alert.time).replace('T', ' ').slice(0, 16)}</p></div>
             <div className="flex flex-col items-end gap-1"><Verdict v={verdict} />
+              <span className="text-[10px] font-semibold text-[#8aa0bb]">{byModel ? `by the final model${c.primary === 'llama-live' ? ', run here' : ''}` : 'by the rules baseline only'}</span>
+              {!byModel && runButton('Run final model on this case')}
               <span className="text-xs text-[#607590]">{verdict === 'SUPPORTED' ? `risk ${report.assessment.risk_level.toLowerCase()} · pattern guess: ${report.assessment.pattern.replace(/_/g, ' ').toLowerCase()} · ` : ''}score {Number(c.case.detector.score).toFixed(3)}</span>
               {showTruth && c.label && <span className={`text-[10px] font-bold ${c.label.is_laundering ? 'text-[#c81e3a]' : 'text-[#059669]'}`}>truth: {c.label.is_laundering ? `laundering${c.label.pattern ? `, ${c.label.pattern.replace(/_/g, ' ').toLowerCase()}` : ''}` : 'legitimate'}</span>}</div>
           </div>
@@ -431,9 +447,9 @@ export default function CaseWorkflowPage() {
           {tab === 'ask' && <Ask caseId={c.case_id} initial={c.chat} mode={status.chat_mode} draft={draft} setDraft={setDraft} suggested={suggestedQuestions(c)} />}
 
           {tab === 'report' && <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#607590]"><span className="font-bold text-[#10233d]">{live ? 'Llama dropout, run just now' : c.reports[c.primary]?.label}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#607590]"><span className="font-bold text-[#10233d]">{c.reports[c.primary]?.label}</span>
               {report.verification && <span className="rounded bg-[#f5f9fd] px-1.5 py-0.5">citations {report.verification.citations_valid}/{report.verification.citations_valid + report.verification.citations_invalid} valid</span>}
-              <button onClick={() => void runLive()} disabled={!status.llm_enabled || Boolean(busy)} className="ml-auto rounded-lg border border-[#c9d9ea] px-2 py-1 font-bold text-[#0877ff] disabled:opacity-40">{busy === 'llm' ? 'Investigating…' : 'Re-run Llama live'}</button></div>
+              <span className="ml-auto">{runButton(byModel ? 'Run the final model again' : 'Run final model on this case')}</span></div>
             <Box title={`Model's assessment: ${VERDICT[verdict ?? '']?.text ?? verdict} · pattern guess ${report.assessment.pattern.replace(/_/g, ' ').toLowerCase()} (right about half the time) · risk ${report.assessment.risk_level.toLowerCase()}`}>
               <ul className="list-disc pl-4 text-sm text-[#304a6b]">{report.recommended_actions.map((a) => <li key={a}>{a}</li>)}</ul></Box>
             <Box title={`Why the detector flagged it · score ${Number(c.case.detector.score).toFixed(3)} (SHAP)`}><ul className="grid gap-1 md:grid-cols-2">{report.why_flagged.detector_explanation.map((w) => <li key={w.feature} className="flex justify-between gap-3 rounded-md bg-[#f8fbff] px-2 py-1 text-xs"><span>{w.plain}</span><span className="font-mono">{w.shap >= 0 ? '+' : ''}{w.shap.toFixed(2)}</span></li>)}</ul></Box>
