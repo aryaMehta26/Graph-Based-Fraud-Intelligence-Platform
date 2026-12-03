@@ -13,6 +13,9 @@ from typing import Any, Optional
 import pandas as pd
 
 _lock = threading.Lock()
+# The two history files have different column sets (case_accounts.parquet keeps bank ids and
+# received amounts; the live history bundle does not), so rows are always read by name.
+_TX = ["Timestamp", "src_acct", "dst_acct", "Amount Paid", "Payment Currency", "Payment Format"]
 
 
 class AccountStore:
@@ -48,13 +51,9 @@ class AccountStore:
         t = t[(t["Timestamp"] < pd.Timestamp(as_of)) & (t["dst_acct"] == account) & (t["src_acct"] != account)
               & (t["Payment Currency"] == currency)]
         big = t.nlargest(top, "Amount Paid")
-        # ``itertuples`` cannot preserve names containing spaces (for example
-        # ``Amount Paid`` becomes a positional field such as ``_3``).  Use
-        # positional tuples here so this works with both the exported history
-        # bundle and the optional case-account artifact.
         return {"total": round(float(t["Amount Paid"].sum()), 2), "count": int(len(t)),
-                "largest": [{"from": r[1], "amount": round(float(r[3]), 2), "time": r[0].isoformat()}
-                            for r in big.itertuples(index=False, name=None)]}
+                "largest": [{"from": src, "amount": round(float(amount), 2), "time": ts.isoformat()}
+                            for ts, src, _, amount, _, _ in big[_TX].itertuples(index=False, name=None)]}
 
     def profile(self, account: str, as_of: str, case_accounts: Optional[dict[str, str]] = None, recent: int = 40) -> dict[str, Any]:
         self._load()
@@ -81,7 +80,7 @@ class AccountStore:
 
         ca = case_accounts or {}
         tx = []
-        for r in t.tail(recent).iloc[::-1].itertuples(index=False, name=None):
+        for r in t.tail(recent).iloc[::-1][_TX].itertuples(index=False, name=None):
             timestamp, src_acct, dst_acct, amount_paid, currency, payment_format = r
             out = src_acct == account
             cp = dst_acct if out else src_acct
