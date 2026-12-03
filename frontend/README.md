@@ -15,7 +15,7 @@ From this directory:
 
 ```bash
 npm install
-npm run dev -- --host 127.0.0.1 --port 8443
+npm run dev -- --host 127.0.0.1 --port 4173
 ```
 
 The dashboard proxies `/api` requests to the read-only Neo4j bridge on
@@ -34,7 +34,7 @@ For the normal pipeline workflow, run the repository launcher from the project r
 ./scripts/run_local_dashboard.sh
 ```
 
-Open [http://localhost:8443/#/overview](http://localhost:8443/#/overview).
+Open [http://localhost:4173/#/overview](http://localhost:4173/#/overview).
 
 The existing Streamlit application is unchanged and still starts with:
 

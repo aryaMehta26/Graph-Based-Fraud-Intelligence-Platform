@@ -48,9 +48,13 @@ class AccountStore:
         t = t[(t["Timestamp"] < pd.Timestamp(as_of)) & (t["dst_acct"] == account) & (t["src_acct"] != account)
               & (t["Payment Currency"] == currency)]
         big = t.nlargest(top, "Amount Paid")
+        # ``itertuples`` cannot preserve names containing spaces (for example
+        # ``Amount Paid`` becomes a positional field such as ``_3``).  Use
+        # positional tuples here so this works with both the exported history
+        # bundle and the optional case-account artifact.
         return {"total": round(float(t["Amount Paid"].sum()), 2), "count": int(len(t)),
-                "largest": [{"from": r.src_acct, "amount": round(float(r[5]), 2), "time": r.Timestamp.isoformat()}
-                            for r in big.itertuples(index=False)]}
+                "largest": [{"from": r[1], "amount": round(float(r[3]), 2), "time": r[0].isoformat()}
+                            for r in big.itertuples(index=False, name=None)]}
 
     def profile(self, account: str, as_of: str, case_accounts: Optional[dict[str, str]] = None, recent: int = 40) -> dict[str, Any]:
         self._load()
@@ -77,11 +81,13 @@ class AccountStore:
 
         ca = case_accounts or {}
         tx = []
-        for r in t.tail(recent).iloc[::-1].itertuples(index=False):
-            out = r.src_acct == account
-            cp = r.dst_acct if out else r.src_acct
-            tx.append({"time": r.Timestamp.isoformat(), "direction": "sent" if out else "received", "counterparty": cp,
-                       "amount": round(float(r[5]), 2), "currency": r[6], "format": r[9], "in_case": ca.get(cp)})
+        for r in t.tail(recent).iloc[::-1].itertuples(index=False, name=None):
+            timestamp, src_acct, dst_acct, amount_paid, currency, payment_format = r
+            out = src_acct == account
+            cp = dst_acct if out else src_acct
+            tx.append({"time": timestamp.isoformat(), "direction": "sent" if out else "received", "counterparty": cp,
+                       "amount": round(float(amount_paid), 2), "currency": currency,
+                       "format": payment_format, "in_case": ca.get(cp)})
         links = sorted({x["counterparty"] for x in tx if x["in_case"]})
         return {"account": account, "found": True, "as_of": as_of,
                 "first_seen": t["Timestamp"].min().isoformat() if len(t) else None,

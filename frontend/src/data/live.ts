@@ -62,8 +62,8 @@ export function getLivePredictions(limit = 8) {
   return request<{ items: LivePrediction[] }>(`/api/live/predictions?limit=${limit}`);
 }
 
-export function getLiveAlerts(limit = 100) {
-  return request<{ items: LivePrediction[]; review_threshold: number }>(`/api/live/alerts?limit=${limit}`);
+export function getLiveAlerts(limit = 100, stream = false) {
+  return request<{ items: LivePrediction[]; review_threshold: number; stream?: boolean }>(`/api/live/alerts?limit=${limit}${stream ? '&stream=1' : ''}`);
 }
 
 // asOf limits the neighborhood to transactions at or before the alert, so nothing later is shown.

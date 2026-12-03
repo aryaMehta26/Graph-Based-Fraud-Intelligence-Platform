@@ -39,7 +39,7 @@ def _alert_key(time_: str, sender: str, receiver: str, amount: float) -> tuple:
 
 class V3Service:
     def __init__(self, artifacts: Path, eval_sets: Path, reports_dir: Optional[Path] = None,
-                 llm_backend: Optional[str] = None):
+                 llm_backend: Optional[str] = None, history_path: Optional[Path] = None):
         self.artifacts = Path(artifacts)
         self.eval_sets = Path(eval_sets)
         self.reports_dir = Path(reports_dir) if reports_dir else self.artifacts / "modal" / "v3" / "reports"
@@ -58,6 +58,9 @@ class V3Service:
         self.case_files = self.artifacts / "case_files"  # one JSON per case: questions and answers (audit trail)
         from .accounts import AccountStore
         self.accounts = AccountStore(self.artifacts / "case_accounts.parquet")
+        # Fall back to the dashboard's point-in-time history bundle until the
+        # optional per-case account artifact has been generated.
+        self.history_accounts = AccountStore(history_path) if history_path else None
 
     # ------------------------------------------------------------------ loading
     def _load_dev(self) -> None:
@@ -105,8 +108,11 @@ class V3Service:
         raise KeyError(f"unknown case {case_id}")
 
     def status(self) -> dict[str, Any]:
-        return {"llm_enabled": bool(self.llm_backend_spec), "chat_enabled": bool(os.getenv("V3_CHAT_BACKEND")), "saved_runs": {k: v[1] for k, v in SAVED_RUNS.items()},
-                "replay_cases": len(self._replay)}
+        _, account_source = self._account_store()
+        return {"llm_enabled": bool(self.llm_backend_spec), "chat_enabled": True,
+                "chat_mode": "modal" if os.getenv("V3_CHAT_BACKEND") else "local",
+                "account_history": account_source,
+                "saved_runs": {k: v[1] for k, v in SAVED_RUNS.items()}, "replay_cases": len(self._replay)}
 
     def list_cases(self, source: str = "dev") -> list[dict[str, Any]]:
         with self._lock:
@@ -184,7 +190,13 @@ class V3Service:
             r["pattern"] = rep["assessment"]["pattern"] if r["verdict"] == "SUPPORTED" else None
             r["verdict_by"] = "llama-dropout" if saved else "rules"
             r["decision"] = (decisions.get(r["case_id"]) or {}).get("action")
-        rows.sort(key=lambda r: priority(r["verdict"], r["risk"], r["score"]))
+        if source == "replay":
+            # The live Overview and Live replay queue are one demo stream. Keep
+            # replay rows chronological so the same first alerts are visible in
+            # both places; the labelled Dev queue keeps analyst-priority order.
+            rows.sort(key=lambda r: (r["as_of"], r["case_id"]))
+        else:
+            rows.sort(key=lambda r: priority(r["verdict"], r["risk"], r["score"]))
         return rows
 
     def decisions(self) -> dict[str, dict]:
@@ -204,10 +216,19 @@ class V3Service:
         return d[case_id]
 
     def _inflows(self, case: CaseV3) -> Optional[dict]:
-        if not self.accounts.available():
+        store, _ = self._account_store()
+        if store is None:
             return None
         a = case.alert
-        return self.accounts.inflows(str(a.get("from_account")), case.as_of, str(a.get("payment_currency")))
+        return store.inflows(str(a.get("from_account")), case.as_of, str(a.get("payment_currency")))
+
+    def _account_store(self):
+        """Return the best available point-in-time account-history source."""
+        if self.accounts.available():
+            return self.accounts, "case account artifact"
+        if self.history_accounts is not None and self.history_accounts.available():
+            return self.history_accounts, "point-in-time history bundle"
+        return None, "unavailable"
 
     def case_file(self, case_id: str) -> dict[str, Any]:
         try:
@@ -228,37 +249,58 @@ class V3Service:
 
     def account(self, case_id: str, account: str) -> dict[str, Any]:
         case, _ = self._case(case_id)
-        if not self.accounts.available():
-            raise RuntimeError("account histories are missing: run scripts/v3/build_case_accounts.py")
         roles = {a["account"]: a["role_text"] for a in case_view(case, None)["accounts"]}
-        out = self.accounts.profile(account, case.as_of, roles)
+        store, source = self._account_store()
+        if store is None:
+            return {"account": account, "found": False, "as_of": case.as_of,
+                    "role_in_case": roles.get(account, "mentioned in the evidence"),
+                    "linked_case_accounts": [], "recent": [],
+                    "note": "Point-in-time account history is not available in this checkout."}
+        out = store.profile(account, case.as_of, roles)
         out["role_in_case"] = roles.get(account, "mentioned in the evidence")
+        out["history_source"] = source
         return out
 
     def ask(self, case_id: str, question: str, history: Optional[list] = None) -> dict[str, Any]:
-        from .chat import ask
-        spec = os.getenv("V3_CHAT_BACKEND", "")
-        if not spec:
-            raise RuntimeError("questions are off: start the Modal server and set V3_CHAT_BACKEND")
-        if self._chat is None:
-            from .backends import _post
-            base, _, rest = spec.removeprefix("openai:").partition(",")
-            opts = dict(p.split("=", 1) for p in rest.split(",") if "=" in p)
-            url, model, key = base.rstrip("/") + "/chat/completions", opts.get("model", "base"), os.getenv("V3_API_KEY", "local")
+        from .chat import ask, local_ask
 
-            def generate(msgs):
-                data = _post(url, {"model": model, "messages": msgs, "max_tokens": 320, "temperature": 0.0},
-                             {"Authorization": f"Bearer {key}"}, 300)
-                return data["choices"][0]["message"]["content"]
-            self._chat = generate
         detail = self.case_detail(case_id)
         case, _ = self._case(case_id)
         report = detail["reports"][detail["primary"]]["report"]
+        checks = detail["view"]["normal_vs_now"]
         t0 = time.perf_counter()
         saved = detail["chat"]
         if history is None:  # the server keeps the conversation; the client only sends the question
             history = [{"role": t["role"], "content": t["content"]} for t in saved]
-        out = ask(self._chat, case, report, detail["view"]["normal_vs_now"], question, history)
+
+        # Prefer the configured Modal/compatible endpoint, but keep the Ask tab
+        # useful when that optional service is stopped. The local answer is
+        # generated only from this case's report and verified evidence.
+        spec = os.getenv("V3_CHAT_BACKEND", "")
+        if spec:
+            try:
+                if self._chat is None:
+                    from .backends import _post
+                    base, _, rest = spec.removeprefix("openai:").partition(",")
+                    opts = dict(p.split("=", 1) for p in rest.split(",") if "=" in p)
+                    url = base.rstrip("/") + "/chat/completions"
+                    model = opts.get("model", "base")
+                    key = os.getenv("V3_API_KEY", "local")
+
+                    def generate(msgs):
+                        data = _post(url, {"model": model, "messages": msgs, "max_tokens": 320, "temperature": 0.0},
+                                     {"Authorization": f"Bearer {key}"}, 300)
+                        return data["choices"][0]["message"]["content"]
+
+                    self._chat = generate
+                out = ask(self._chat, case, report, checks, question, history)
+                out["mode"] = "modal"
+            except Exception as exc:
+                out = local_ask(case, report, checks, question, history)
+                out["mode"] = "local-fallback"
+                out["fallback_reason"] = str(exc)
+        else:
+            out = local_ask(case, report, checks, question, history)
         out["latency_s"] = round(time.perf_counter() - t0, 2)
         with self._lock:
             f = self.case_file(case_id)

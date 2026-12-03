@@ -126,3 +126,62 @@ def ask(generate, case: CaseV3, report: Optional[dict], checks: list[dict], ques
     """generate(messages) -> text. Returns the answer and its checks."""
     answer = _normalise(str(generate(messages(case, report, checks, question, history))).strip())
     return {"answer": answer, "checks": check_answer(case, report, checks, answer), "prompt_version": CHAT_PROMPT_VERSION}
+
+
+def local_ask(case: CaseV3, report: Optional[dict], checks: list[dict], question: str,
+              history: Optional[list[dict]] = None) -> dict[str, Any]:
+    """Answer a case question without a remote model.
+
+    This is deliberately a small, deterministic fallback for local demos.  It uses the same
+    point-in-time checks and report that are sent to the hosted chat model, and it still runs
+    through the citation/number verifier.  That means the Ask tab remains useful when Modal is
+    stopped instead of showing an environment error or pretending that a model answered.
+    """
+    del history  # the local answer is grounded in the current case, not prior unverified prose
+    q = question.lower()
+    alert = case.alert
+    sender = str(alert.get("from_account", "the sender"))
+    receiver = str(alert.get("to_account", "the receiver"))
+    amount = alert.get("amount_paid")
+    currency = str(alert.get("payment_currency", ""))
+    payment_format = str(alert.get("payment_format", ""))
+    when = str(alert.get("time", "")).replace("T", " ")
+    report = report or {}
+    assessment = report.get("assessment") or {}
+    verdict = (report.get("verification") or {}).get("final_verdict") or assessment.get("verdict", "INSUFFICIENT_EVIDENCE")
+    pattern = str(assessment.get("pattern", "UNKNOWN")).replace("_", " ")
+    unusual = [row for row in checks if row.get("status") == "unusual"]
+    normal = [row for row in checks if row.get("status") == "normal"]
+
+    opening = (f"Account {sender} sent {amount} {currency} to {receiver} through {payment_format} "
+               f"at {when}. [ev_alert]")
+    reasons = unusual[:3]
+    reason_text = "; ".join(f"{r.get('check')}: {r.get('now')}" for r in reasons)
+    reason_cites = " ".join(f"[{r.get('evidence_id')}]" for r in reasons if r.get("evidence_id"))
+    if reason_text:
+        why = f"The strongest differences from the available baseline are {reason_text}. {reason_cites}".strip()
+    else:
+        why = "The available checks did not identify a clearly unusual change from the recorded baseline. [history]"
+
+    if any(word in q for word in ("why", "flag", "suspicious", "concerning")):
+        answer = f"{opening} {why} The evidence is consistent with a {pattern} pattern, and the investigator's verdict is {verdict.replace('_', ' ').lower()}. [report]"
+    elif any(word in q for word in ("normal", "changed", "usual", "different")):
+        if normal:
+            normal_text = "; ".join(f"{r.get('check')}: {r.get('now')}" for r in normal[:3])
+            normal_cites = " ".join(f"[{r.get('evidence_id')}]" for r in normal[:3] if r.get("evidence_id"))
+            answer = f"{opening} The recorded activity that looks normal is {normal_text}. {normal_cites} The remaining differences are {reason_text or 'not established by the available history'}. {reason_cites or '[history]'}"
+        else:
+            answer = f"{opening} There is not enough recorded pre-alert history to describe a reliable normal pattern for this question. [history]"
+    elif any(word in q for word in ("next", "action", "prevent", "stop", "do")):
+        actions = [str(item) for item in report.get("recommended_actions", [])[:3]]
+        action_text = "; ".join(actions) if actions else "review the sender, receiver, and connected accounts before closing the alert"
+        answer = f"{opening} Recommended next steps are: {action_text}. [report] The alert should remain a review item until those checks are complete. [report]"
+    elif any(word in q for word in ("account", "sender", "receiver", "who", "paid")):
+        facts = [line for line in _key_facts(case) if "Accounts" in line or "Account" in line]
+        answer = f"{opening} " + (f"The case history shows: {facts[0]}" if facts else "The case identifies the sender and receiver above, but does not include a fuller account-history list for this question.")
+    else:
+        answer = f"{opening} {why} The current investigator assessment is {verdict.replace('_', ' ').lower()} with a {pattern} pattern hypothesis. [report]"
+
+    answer = _normalise(answer.strip())
+    return {"answer": answer, "checks": check_answer(case, report, checks, answer),
+            "prompt_version": "case-chat-local-v1", "mode": "local"}

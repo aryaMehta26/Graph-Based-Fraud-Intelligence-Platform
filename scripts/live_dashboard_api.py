@@ -56,6 +56,7 @@ TOTAL_ACCOUNTS = 1758573
 
 _lock = threading.Lock()
 _cursor = 0
+_alert_cursor = 0
 _rows: list[dict] = []
 _rows_by_account: dict[str, list[int]] = {}
 _graph_cache: dict[tuple, dict] = {}
@@ -70,7 +71,7 @@ def _v3_service():
     global _v3
     if _v3 is None:
         from src.aml.v3.service import V3Service
-        service = V3Service(V3_ARTIFACTS, ROOT / "data/v3/eval_sets")
+        service = V3Service(V3_ARTIFACTS, ROOT / "data/v3/eval_sets", history_path=HISTORY_PATH)
         if not _rows:
             _load_replay_rows()
         service.load_replay([row for row in _rows if row.get("investigatable")])
@@ -177,6 +178,53 @@ def _alerts(limit: int) -> list[dict]:
         _load_replay_rows()
         flagged = [row for row in _rows if row["investigatable"]]
     return flagged[: max(1, min(limit, 500))]
+
+
+def _next_alerts(limit: int) -> list[dict]:
+    """Return a moving window from the same replay-alert pool used by Cases.
+
+    This is presentation-level replay, not newly generated data: every returned
+    row is still one of the 68 scored test-period alerts and maps to a case in
+    ``/api/v3/queue?source=replay``.  The cursor only advances for the compact
+    Overview stream; full alert-queue requests remain stable.
+    """
+    global _alert_cursor
+    with _lock:
+        _load_replay_rows()
+        flagged = [row for row in _rows if row["investigatable"]]
+        if not flagged:
+            return []
+        limit = max(1, min(limit, 50))
+        if len(flagged) <= limit:
+            return flagged[:limit]
+        result = [flagged[(_alert_cursor + offset) % len(flagged)] for offset in range(limit)]
+        _alert_cursor = (_alert_cursor + limit) % len(flagged)
+        return result
+
+
+def _alerts_with_case_ids(limit: int, rotate: bool = False) -> list[dict]:
+    """Return replay alerts with the prebuilt v3 case ID attached.
+
+    Overview and the Cases -> Live replay queue intentionally share this set.
+    The v3 service maps the transaction identity (timestamp, sender, receiver,
+    amount) to the point-in-time test case so the UI can open the exact case
+    without a second fuzzy lookup.
+    """
+    alerts = _next_alerts(limit) if rotate else _alerts(limit)
+    try:
+        service = _v3_service()
+    except Exception as exc:  # keep the live prediction table usable if v3 artifacts are absent
+        print(f"v3 replay case mapping unavailable: {exc}", file=sys.stderr)
+        return [dict(row) for row in alerts]
+    enriched = []
+    for row in alerts:
+        item = dict(row)
+        case_id = service.replay_case_id(row)
+        if case_id:
+            item["case_id"] = case_id
+            item["source"] = "live replay alert"
+        enriched.append(item)
+    return enriched
 
 
 def _load_history() -> None:
@@ -565,7 +613,8 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/live/alerts":
             try:
                 limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
-                self._send({"items": _alerts(limit), "review_threshold": REVIEW_THRESHOLD})
+                stream = parse_qs(parsed.query).get("stream", ["0"])[0] == "1"
+                self._send({"items": _alerts_with_case_ids(limit, rotate=stream), "review_threshold": REVIEW_THRESHOLD, "stream": stream})
             except Exception as exc:
                 self._send({"error": str(exc)}, 500)
             return
