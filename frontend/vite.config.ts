@@ -32,10 +32,13 @@ react(),
     },
     server: {
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
-      port: parseInt(process.env.PORT || '8443'),
+      // Keep the dev server on the same port used by run_local_dashboard.sh.
+      // This prevents an old dashboard on 4173 and the current app on 4174
+      // from being opened interchangeably.
+      port: parseInt(process.env.PORT || '4173'),
       strictPort: true,
       proxy: {
-        '/api': 'http://127.0.0.1:8765',
+        '/api': process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8765',
       },
       watch: {
         ignored: [
@@ -45,7 +48,7 @@ react(),
     },
     preview: {
       host: process.env.FIGMA_DEV_SERVER_HOST || '0.0.0.0',
-      port: parseInt(process.env.PORT || '8443'),
+      port: parseInt(process.env.PORT || '4173'),
     },
   }
 })

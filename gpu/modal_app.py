@@ -151,6 +151,30 @@ def evaluate(model: str, run: str, eval_set: str = "dev_mini", final_test_run: b
     return Path("/vol/v3/results/" + ("final_v3.json" if final_test_run else "dev_runs.json")).read_text()
 
 
+# ---------------------------------------------------------------- live server for the dashboard (#51)
+# One vLLM server answers both: model "aml" (base + final adapter) writes reports, model "base" answers analyst
+# questions. Billed only while a container is up; it shuts down 5 minutes after the last request.
+#   modal secret create aml-api VLLM_API_KEY=<random>         (the dashboard sends it as a Bearer token)
+#   modal deploy gpu/modal_app.py::APP                        (prints the URL; nothing runs until a request)
+#   modal app stop aml-investigator-v3                        (stop serving)
+SERVE_MODEL = "meta-llama/Llama-3.1-8B-Instruct"
+SERVE_ADAPTER = "llama31-8b-v3-dropout"
+
+
+@APP.function(image=VLLM_IMAGE, gpu="L40S", volumes={"/vol": VOLUME},
+              secrets=[HF_SECRET, modal.Secret.from_name("aml-api")], timeout=24 * 3600, scaledown_window=300,
+              max_containers=1)
+@modal.concurrent(max_inputs=32)
+@modal.web_server(port=8000, startup_timeout=900)
+def serve():
+    import os
+    cmd = [sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--model", SERVE_MODEL, "--port", "8000",
+           "--host", "0.0.0.0", "--served-model-name", "base", "--max-model-len", "16384",
+           "--enable-lora", "--max-lora-rank", "64", "--lora-modules", f"aml=/vol/adapters/{SERVE_ADAPTER}",
+           "--api-key", os.environ["VLLM_API_KEY"]]
+    subprocess.Popen(cmd, env={**os.environ, "HF_HOME": "/vol/hf"})  # base weights cached on the volume after the first start
+
+
 def plan(action: str, model: str, run: str, eval_set: str, gpu: str = "") -> dict:
     gpu = gpu or GPU_FOR.get(model, "A100-80GB")
     family = "gemma" if "gemma" in model.lower() else "llama"

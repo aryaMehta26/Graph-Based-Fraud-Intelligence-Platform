@@ -155,7 +155,8 @@ def make_backend(spec: str) -> RunnerBackend:
     if kind == "openai":
         if "model" not in opts:
             raise ValueError("openai backend needs model=<name>")
-        return OpenAICompatibleBackend(head, opts["model"], api_key=opts.get("key", "local"))
+        import os
+        return OpenAICompatibleBackend(head, opts["model"], api_key=opts.get("key", os.getenv("V3_API_KEY", "local")))
     if kind == "modal":
         return ModalBackend(rest)
     raise ValueError(f"unknown backend spec {spec!r}")

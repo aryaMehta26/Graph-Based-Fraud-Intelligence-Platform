@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sys
 import threading
@@ -56,6 +57,7 @@ TOTAL_ACCOUNTS = 1758573
 
 _lock = threading.Lock()
 _cursor = 0
+_alert_cursor = 0
 _rows: list[dict] = []
 _rows_by_account: dict[str, list[int]] = {}
 _graph_cache: dict[tuple, dict] = {}
@@ -70,7 +72,7 @@ def _v3_service():
     global _v3
     if _v3 is None:
         from src.aml.v3.service import V3Service
-        service = V3Service(V3_ARTIFACTS, ROOT / "data/v3/eval_sets")
+        service = V3Service(V3_ARTIFACTS, ROOT / "data/v3/eval_sets", history_path=HISTORY_PATH)
         if not _rows:
             _load_replay_rows()
         service.load_replay([row for row in _rows if row.get("investigatable")])
@@ -177,6 +179,102 @@ def _alerts(limit: int) -> list[dict]:
         _load_replay_rows()
         flagged = [row for row in _rows if row["investigatable"]]
     return flagged[: max(1, min(limit, 500))]
+
+
+def _next_alerts(limit: int) -> list[dict]:
+    """Return a moving window from the same replay-alert pool used by Cases.
+
+    This is presentation-level replay, not newly generated data: every returned
+    row is still one of the 68 scored test-period alerts and maps to a case in
+    ``/api/v3/queue?source=replay``.  The cursor only advances for the compact
+    Overview stream; full alert-queue requests remain stable.
+    """
+    global _alert_cursor
+    with _lock:
+        _load_replay_rows()
+        flagged = [row for row in _rows if row["investigatable"]]
+        if not flagged:
+            return []
+        limit = max(1, min(limit, 50))
+        if len(flagged) <= limit:
+            return flagged[:limit]
+        result = [flagged[(_alert_cursor + offset) % len(flagged)] for offset in range(limit)]
+        _alert_cursor = (_alert_cursor + limit) % len(flagged)
+        return result
+
+
+def _alerts_with_case_ids(limit: int, rotate: bool = False) -> list[dict]:
+    """Return replay alerts with the prebuilt v3 case ID attached.
+
+    Overview and the Cases -> Live replay queue intentionally share this set.
+    The v3 service maps the transaction identity (timestamp, sender, receiver,
+    amount) to the point-in-time test case so the UI can open the exact case
+    without a second fuzzy lookup.
+    """
+    alerts = _next_alerts(limit) if rotate else _alerts(limit)
+    try:
+        service = _v3_service()
+    except Exception as exc:  # keep the live prediction table usable if v3 artifacts are absent
+        print(f"v3 replay case mapping unavailable: {exc}", file=sys.stderr)
+        return [dict(row) for row in alerts]
+    enriched = []
+    for row in alerts:
+        item = dict(row)
+        case_id = service.replay_case_id(row)
+        if case_id:
+            item["case_id"] = case_id
+            item["source"] = "live replay alert"
+        enriched.append(item)
+    return enriched
+
+
+STREAM_LEAD = 20  # ordinary payments shown before each alert; in the full replay it is about 1 alert in 3,000
+_stream: list[dict] = []
+
+
+def _stream_page(pos: int, limit: int) -> dict:
+    """Overview stream: real scored replay payments in time order, with the quiet stretches between alerts shortened.
+    Stateless: the browser keeps its own position, so several tabs never speed each other up. No labels are sent."""
+    global _stream
+    if not _stream:
+        with _lock:
+            _load_replay_rows()
+        picked, start = [], 0
+        for i, row in enumerate(_rows):
+            if row["investigatable"]:
+                picked += [x for x in range(start, i)][-STREAM_LEAD:] + [i]
+                start = i + 1
+        by_index = {id(_rows[i]): item for i, item in zip((i for i in picked if _rows[i]["investigatable"]), _alerts_with_case_ids(500))}
+        out = []
+        for i in picked:
+            item = {k: v for k, v in by_index.get(id(_rows[i]), _rows[i]).items() if k != LABEL}
+            if item["investigatable"]:
+                try:
+                    service = _v3_service()
+                    live_id = "live_" + str(item["case_id"])
+                    if live_id in service.live_set():
+                        item["case_id"] = live_id
+                    item["red_checks"] = service.red_checks(live_id)
+                except Exception as exc:  # the stream still works without the case files
+                    print(f"stream case link unavailable: {exc}", file=sys.stderr)
+            out.append(item)
+        _stream = out
+    pos, limit = max(0, pos), max(1, min(limit, 50))
+    return {"items": _stream[pos:pos + limit], "next": min(pos + limit, len(_stream)), "length": len(_stream),
+            "alerts_total": sum(1 for x in _stream if x["investigatable"]), "payments_total": len(_rows)}
+
+
+REPLAY_FIRST_ROW = 27_107_563  # dataset row of replay row 0; matches the known case IDs of all 68 replay alerts
+
+
+def _other_types(count: int = 80) -> list[dict]:
+    """A fixed random sample of real replay payments XGBoost did not flag, so every payment type appears about as often as it
+    does in the data. Nothing is altered; labels are not sent. The ID is the payment's real dataset row, as in the case IDs."""
+    with _lock:
+        _load_replay_rows()
+    pool = [(i, r) for i, r in enumerate(_rows) if not r["investigatable"]]
+    return [{**{k: v for k, v in r.items() if k != LABEL}, "case_id": f"live_test_T{REPLAY_FIRST_ROW + i}"}
+            for i, r in random.Random(298).sample(pool, min(count, len(pool)))]
 
 
 def _load_history() -> None:
@@ -562,10 +660,21 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send({"error": str(exc)}, 500)
             return
+        if parsed.path == "/api/live/other-types":
+            self._send({"items": _other_types()})
+            return
+        if parsed.path == "/api/live/stream":
+            try:
+                query = parse_qs(parsed.query)
+                self._send(_stream_page(int(query.get("pos", ["0"])[0]), int(query.get("limit", ["4"])[0])))
+            except Exception as exc:
+                self._send({"error": str(exc)}, 500)
+            return
         if parsed.path == "/api/live/alerts":
             try:
                 limit = int(parse_qs(parsed.query).get("limit", ["100"])[0])
-                self._send({"items": _alerts(limit), "review_threshold": REVIEW_THRESHOLD})
+                stream = parse_qs(parsed.query).get("stream", ["0"])[0] == "1"
+                self._send({"items": _alerts_with_case_ids(limit, rotate=stream), "review_threshold": REVIEW_THRESHOLD, "stream": stream})
             except Exception as exc:
                 self._send({"error": str(exc)}, 500)
             return
@@ -580,8 +689,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(service.status())
                 elif parsed.path == "/api/v3/cases":
                     self._send({"items": service.list_cases(query.get("source", ["dev"])[0])})
+                elif parsed.path == "/api/v3/queue":
+                    self._send({"items": service.queue(query.get("source", ["dev"])[0])})
                 elif parsed.path == "/api/v3/case":
                     self._send(service.case_detail(query["id"][0]))
+                elif parsed.path == "/api/v3/account":
+                    self._send(service.account(query["case"][0], query["id"][0]))
                 elif parsed.path == "/api/v3/lookup":  # replay alert -> v3 case id
                     alert = {k: query.get(k, [""])[0] for k in ("Timestamp", "src_acct", "dst_acct")}
                     alert["Amount Paid"] = float(query.get("amount", ["0"])[0])
@@ -605,11 +718,19 @@ class Handler(BaseHTTPRequestHandler):
         self._send({"error": "not_found"}, 404)
 
     def do_POST(self):  # noqa: N802
-        if self.path == "/api/v3/investigate":
+        if self.path in ("/api/v3/investigate", "/api/v3/ask", "/api/v3/decision", "/api/v3/chat/clear"):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length) or "{}")
-                self._send(_v3_service().investigate(payload["case_id"], payload.get("investigator", "rules")))
+                service = _v3_service()
+                if self.path == "/api/v3/ask":
+                    self._send(service.ask(payload["case_id"], payload["question"], payload.get("history")))
+                elif self.path == "/api/v3/chat/clear":
+                    self._send(service.clear_chat(payload["case_id"]))
+                elif self.path == "/api/v3/decision":
+                    self._send(service.decide(payload["case_id"], payload["action"], payload.get("note", "")))
+                else:
+                    self._send(service.investigate(payload["case_id"], payload.get("investigator", "rules")))
             except KeyError as exc:
                 self._send({"error": str(exc)}, 404)
             except RuntimeError as exc:

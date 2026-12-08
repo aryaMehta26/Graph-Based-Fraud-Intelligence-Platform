@@ -87,6 +87,8 @@ deterministic, so a retrained adapter will differ slightly; the saved adapters a
 ```bash
 mkdir -p artifacts/v3/modal/v3/reports && cp $V3/reports/dev/*.jsonl artifacts/v3/modal/v3/reports/
 cp -R $V3/cases artifacts/v3/cases
+# optional, for the Case workflow page's account view and source-of-funds check (needs v3_pipeline_inputs, ~5 s):
+.venv/bin/python scripts/v3/build_case_accounts.py
 V3_ARTIFACTS=$PWD/artifacts/v3 .venv/bin/python scripts/live_dashboard_api.py     # API on :8765
 cd frontend && npm install && npm run dev                                           # open the printed URL, page #/v3
 ```
