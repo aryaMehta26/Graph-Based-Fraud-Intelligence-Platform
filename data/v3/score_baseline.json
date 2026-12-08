@@ -1,0 +1,9 @@
+{
+ "low": 0.87435048,
+ "high": 0.87435048,
+ "fitted_on": "SFT train rows (out-of-fold M4 scores)",
+ "n": 2160,
+ "target_agreement_train": 0.6241,
+ "target_agreement_sft_val": 0.6167,
+ "sft_manifest": "2026-11-29T15:12:30"
+}

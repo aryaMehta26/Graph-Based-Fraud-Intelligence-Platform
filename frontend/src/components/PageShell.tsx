@@ -1,7 +1,21 @@
 import type { ReactNode } from 'react';
 
-export default function PageShell({ title, subtitle, children, action }: { title: string; subtitle: string; children: ReactNode; action?: ReactNode }) {
-  return <div className="min-h-full bg-[#f5f9fd] text-[#10233d]"><header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[#dce7f2] bg-white/95 px-6 backdrop-blur"><div><span className="text-xs font-bold text-[#607590]">Fraud Intelligence Platform</span><span className="ml-3 rounded-full bg-[#eaf3ff] px-2 py-1 text-[10px] text-[#0877ff]">DATA 298B</span></div><div className="text-xs text-[#607590]">Team 2　·　SJSU　·　HI-Medium</div></header><div className="mx-auto w-full max-w-[1600px] px-6 py-6"><div className="mb-5 flex flex-wrap items-end justify-between gap-4"><div><h1 className="text-3xl font-extrabold tracking-tight text-[#10233d]">{title}</h1><p className="mt-1 text-sm text-[#607590]">{subtitle}</p></div>{action}</div>{children}</div></div>;
+type PageShellProps = { title: string; subtitle: string; children?: ReactNode; action?: ReactNode };
+
+export default function PageShell({ title, subtitle, children, action }: PageShellProps) {
+  return <div className="min-h-full bg-[#f5f9fd] text-[#10233d]">
+    <header className="sticky top-0 z-20 flex min-h-14 items-center justify-between gap-4 border-b border-[#dce7f2] bg-white/95 px-4 py-3 backdrop-blur sm:px-6" aria-label="Workspace context">
+      <div className="flex min-w-0 items-center gap-2"><span className="truncate text-xs font-bold text-[#607590]">Fraud Intelligence Platform</span><span className="shrink-0 rounded-full bg-[#eaf3ff] px-2 py-1 text-[10px] font-bold text-[#0877ff]">DATA 298B</span></div>
+      <div className="hidden shrink-0 text-xs text-[#607590] sm:block">Team 2 <span className="mx-2 text-[#c3d3e4]">·</span> SJSU <span className="mx-2 text-[#c3d3e4]">·</span> HI-Medium</div>
+    </header>
+    <div className="mx-auto min-h-[calc(100vh-56px)] w-full max-w-[1600px] px-4 py-5 sm:px-6 sm:py-6">
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+        <div><p className="mb-1 text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#0877ff]">Investigation workspace</p><h1 className="text-3xl font-extrabold tracking-tight text-[#10233d]">{title}</h1><p className="mt-1 max-w-3xl text-sm text-[#607590]">{subtitle}</p></div>
+        {action}
+      </div>
+      {children}
+    </div>
+  </div>;
 }
 
 export function Panel({ title, children, className = '' }: { title?: string; children: ReactNode; className?: string }) {

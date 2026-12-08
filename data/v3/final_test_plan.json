@@ -1,0 +1,34 @@
+{
+  "purpose": "Locked plan for the single run on the frozen test set (#50). Written and committed before any test case was scored; nothing here changes after the run.",
+  "locked_on": "2026-12-01",
+  "test_set": {
+    "file": "data/v3/eval_sets/test.json",
+    "n_cases": 500,
+    "n_laundering": 389,
+    "n_legitimate": 111,
+    "case_content_sha256": "sha256:9eecff4a85c6618d477a1cd515691523cd8cf569bbe5be44fddc062d5d71c148",
+    "labels_sha256": "sha256:c3df842493f21b4c350b49cce0efce4cccfa798f4ec5690eecb70a57982bf08e"
+  },
+  "final_model": {
+    "name": "llama31-8b-v3-dropout",
+    "chosen_on": "dev (400 cases)",
+    "reason": "best dev balanced accuracy 0.736 (Gemma dropout 0.597, rules 0.681); clears the most false positives (0.753); paired win over rules +0.055 [+0.007, +0.102]; 3x faster than Gemma",
+    "binding": "This model powers the dashboard whatever the test numbers show. Test results are reported as they come out."
+  },
+  "primary_metric": "balanced_accuracy (mean of laundering kept SUPPORTED and legitimate cleared NOT_SUPPORTED, against the ground-truth labels)",
+  "secondary_metrics": ["laundering_kept_supported", "false_positives_cleared", "precision_supported", "target_verdict_accuracy",
+                        "visible_pattern_accuracy", "abstention_rate", "first_attempt_pass_rate", "failed_verification_rate",
+                        "citation_validity", "latency p50/p90"],
+  "investigators": [
+    {"name": "rules_test", "kind": "rules (variant A)", "where": "laptop"},
+    {"name": "score-only_test", "kind": "score-only, cut-off 0.87435048 from data/v3/score_baseline.json (fitted on SFT train)", "where": "laptop"},
+    {"name": "llama31-8b-v3_test", "base": "meta-llama/Llama-3.1-8B-Instruct", "adapter_sha256": "928a948e4dceb671e7f226acbf979a0d13690f883381800db6868d9e3a5ffb37", "where": "Modal H100, vLLM"},
+    {"name": "llama31-8b-v3-dropout_test", "base": "meta-llama/Llama-3.1-8B-Instruct", "adapter_sha256": "0049da6a392aa90a499282170044a4526026e776b23358eba21c85caf2d552c2", "where": "Modal H100, vLLM", "final": true},
+    {"name": "gemma4-31b-v3-dropout_test", "base": "google/gemma-4-31B-it", "adapter_sha256": "2ece53539e253f36f26bd4e49fa4151f4c42ca300c1cc4e0e6474c7d61f05eda", "where": "Modal H100, vLLM fp8"}
+  ],
+  "view": "full case only (score and reasons shown); the hidden-score views stay a dev analysis",
+  "settings": "same as dev: verifier with one retry and rules fallback, temperature from the backend defaults, 24 concurrent requests, 1000 bootstrap resamples, seed 0",
+  "rules": ["each investigator is scored on the test set exactly once", "no prompt, threshold, adapter or verifier change after the run",
+            "a run that fails for infrastructure reasons (container crash, quota) may be restarted unchanged; this is recorded"],
+  "outputs": "artifacts/v3/results/final_v3.json + reports/*_test.jsonl; copied to results/final_v3.json and tagged final-test-v1"
+}
